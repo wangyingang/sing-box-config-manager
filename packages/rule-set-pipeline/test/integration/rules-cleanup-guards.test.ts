@@ -42,12 +42,12 @@ for (const target of ['acceptance-cleanup-guards', 'main']) {
     const env = fourSetCleanupEnvironment(binary!, target), input = { context: env.context };
     const first = success(await syncRules(input));
     env.changeCidr('198.51.100.0/24\n2001:db8:2::/48\n');
-    env.failDownload(url => { if (url.includes('/stable/china-ip/')) throw new Error('Stable HTTPS offline'); });
+    env.failDownload(url => { if (url.includes('/stable/china-ips/')) throw new Error('Stable HTTPS offline'); });
     assert.equal((await syncRules(input)).status, 'pending');
-    const pending = (await env.journal()).pendingDelivery!; assert.equal(pending.logicalId, 'china-ip');
+    const pending = (await env.journal()).pendingDelivery!; assert.equal(pending.logicalId, 'china-ips');
     const status = await getRulesStatus(input);
     assert.equal(status.status, 'pending');
-    assert.notEqual(status.rules?.find(rule => rule.id === 'china-ip')?.current?.candidateId, first.results[3].current?.candidateId);
+    assert.notEqual(status.rules?.find(rule => rule.id === 'china-ips')?.current?.candidateId, first.results[3].current?.candidateId);
     const heads = new Map(env.heads), writes = env.writes.length;
     for (const dryRun of [true, false]) {
       const blocked = await cleanupRuleHistory({ ...input, dryRun });
@@ -61,7 +61,7 @@ for (const target of ['acceptance-cleanup-guards', 'main']) {
     assert.equal(env.writes.slice(writes).filter(write => Object.keys(write.files).some(path => path.startsWith('stable/'))).length, 0,
       'Reconciliation must not repeat the applied stable write');
     success(await cleanupRuleHistory(input));
-    assert.equal((await getRulesStatus(input)).rules?.find(rule => rule.id === 'china-ip')?.current?.candidateId, pending.record?.candidateId);
+    assert.equal((await getRulesStatus(input)).rules?.find(rule => rule.id === 'china-ips')?.current?.candidateId, pending.record?.candidateId);
   });
 
   test(`${target}: 旧 pin 回读跨越较新 pin 和 cleanup，迟到会话不覆盖新事实`, { timeout: 90_000 }, async () => {

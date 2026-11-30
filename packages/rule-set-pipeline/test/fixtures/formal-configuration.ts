@@ -22,7 +22,7 @@ export function formalConfiguration(): FixtureConfiguration {
 
 export function baselineV4Configuration(includeVoice = true) {
   const formal = formalConfiguration();
-  const ids = ['openai', 'anthropic', 'google-deepmind', 'china-ip'];
+  const ids = ['openai', 'anthropic', 'google-deepmind', 'china-ips'];
   if (includeVoice) ids.push('chatgpt-voice');
   const ruleSets = formal.ruleSets.filter(rule => ids.includes(rule.id));
   return { ...formal, ruleSets, sources: Object.fromEntries(ruleSets.map(rule => [rule.source, formal.sources[rule.source]])) };

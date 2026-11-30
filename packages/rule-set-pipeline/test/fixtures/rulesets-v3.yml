@@ -70,10 +70,10 @@ ruleSets:
       route: { artifact: domains }
       dns-query: { artifact: domains }
       dns-response: { unavailable: empty }
-  - id: china-ip
+  - id: china-ips
     source: china-operator-ip
     list: all
-    stablePath: stable/china-ip
+    stablePath: stable/china-ips
     usages:
       route: { artifact: ips }
       dns-query: { unavailable: empty }

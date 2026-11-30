@@ -210,7 +210,7 @@ for (const recordPath of ['stable/openai/activation.json', 'stable/providers/ai_
 
 test('低层激活 transport 拒绝直接修改配置化稳定文件，也拒绝伪造登记', async () => {
   const remote = github();
-  for (const file of [rulePath, 'stable/china-ip/route.srs']) {
+  for (const file of [rulePath, 'stable/china-ips/route.srs']) {
     await assert.rejects(remote.transport.commit(oldHead, { [file]: rule }, '绕过登记'), /requires a registered write/);
   }
   assert.equal(remote.calls.length, 0);

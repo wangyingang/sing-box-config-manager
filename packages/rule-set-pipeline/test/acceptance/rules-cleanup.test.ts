@@ -217,13 +217,13 @@ test('GitHub 四集 cleanup：保留窗口、切换中断、HTTPS 失败恢复�
       await visit(start); return result;
     };
     const first = await check('publish-four-expired', () => syncRules(input));
-    const expired = currentOf(first, 'openai'), expiredCidr = currentOf(first, 'china-ip');
+    const expired = currentOf(first, 'openai'), expiredCidr = currentOf(first, 'china-ips');
     const pinned = currentOf(first, 'anthropic'), protectedCurrent = currentOf(first, 'google-deepmind');
     await check('pin-old-anthropic', () => pinRuleVersion({ ...input, id: 'anthropic', version: pinned.versionId! }));
     config.ruleSets[0] = { ...config.ruleSets[0], filter: undefined, list: 'anthropic' }; revision++; now = '2026-10-17T00:00:00.000Z';
     commit = updatedCommit;
     const boundaryResult = await check('publish-boundary', () => syncRules(input));
-    const boundary = currentOf(boundaryResult, 'openai'), cidr = currentOf(boundaryResult, 'china-ip');
+    const boundary = currentOf(boundaryResult, 'openai'), cidr = currentOf(boundaryResult, 'china-ips');
     config.ruleSets[0] = { ...config.ruleSets[0], filter: undefined, list: 'google-deepmind' }; revision++; now = '2026-11-01T00:00:00.000Z';
     const recent = currentOf(await check('publish-recent', () => syncRules(input)), 'openai');
     config.ruleSets[0] = { ...config.ruleSets[0], filter: undefined, list: 'anthropic' }; revision++; now = '2026-11-16T00:00:00.000Z'; tag = updatedTag;
@@ -315,8 +315,8 @@ test('GitHub 四集 cleanup：保留窗口、切换中断、HTTPS 失败恢复�
     const second = await verifyRetained(retained.filter(version => version.candidateId !== recent.candidateId));
     assert.equal(parseRulesJournal((await second.read(RULE_STATE_PATH))!).candidates[recent.candidateId], undefined);
     for (const [path, bytes] of secondBytes) await readBytes(`https://raw.githubusercontent.com/${ARTIFACT_REPOSITORY}/${second.head}/${path}`, bytes!);
-    const chosenCidr = await check('pin-retained-cidr', () => pinRuleVersion({ ...input, id: 'china-ip', version: cidr.versionId! }));
-    const cidrSource = currentOf(chosenCidr, 'china-ip').source;
+    const chosenCidr = await check('pin-retained-cidr', () => pinRuleVersion({ ...input, id: 'china-ips', version: cidr.versionId! }));
+    const cidrSource = currentOf(chosenCidr, 'china-ips').source;
     assert.ok('commit' in cidrSource); assert.equal(cidrSource.commit, updatedCommit);
     assert.equal(requests.length, sourceCount);
     observations.push({ label: 'history', before: beforeCleanup.head, after: afterCleanup.head,

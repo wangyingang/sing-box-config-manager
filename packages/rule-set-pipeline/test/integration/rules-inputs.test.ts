@@ -100,7 +100,7 @@ for (const fault of ['release-offline', 'checksum', 'yaml', 'missing-list', 'inv
       const successful = entry.successfulInput?.source;
       if (entry.status === 'failed' || entry.status === 'pending') {
         assert.deepEqual(entry.successfulInput, first.results[i].successfulInput);
-      } else if (entry.id === 'china-ip') {
+      } else if (entry.id === 'china-ips') {
         assert.ok(successful && 'commit' in successful); assert.equal(successful.commit, '2'.repeat(40));
       } else {
         assert.ok(successful && 'kind' in successful && successful.kind === 'fixed-url');
@@ -130,7 +130,7 @@ test('YAML 自定义名称随两类规则交付，内容复用与稳定订阅各
   const ip = (id: string, artifact: string) => ({
     id, source: 'cidr', stablePath: `stable/${id}`, artifact,
   });
-  config.ruleSets = [domain, ip('china-ip', 'office-networks'), ip('ip-copy', 'branch-networks')];
+  config.ruleSets = [domain, ip('china-ips', 'office-networks'), ip('ip-copy', 'branch-networks')];
   env.configure(config);
   const request = { context: env.context };
   const synced = await syncRules(request);
@@ -167,27 +167,27 @@ test('YAML 自定义名称随两类规则交付，内容复用与稳定订阅各
     }
   }
 
-  const original = status.rules!.find(row => row.id === 'china-ip')!.current!;
-  const originalBytes = await snapshot.read('stable/china-ip/office-networks.srs');
+  const original = status.rules!.find(row => row.id === 'china-ips')!.current!;
+  const originalBytes = await snapshot.read('stable/china-ips/office-networks.srs');
   assert.ok(originalBytes);
   const copied = await snapshot.read('stable/ip-copy/branch-networks.srs');
   assert.deepEqual(copied, originalBytes);
-  assert.equal((await pinRuleVersion({ ...request, id: 'china-ip', version: original.versionId! })).status, 'success');
-  const resumed = await resumeRuleUpdates({ ...request, id: 'china-ip' });
+  assert.equal((await pinRuleVersion({ ...request, id: 'china-ips', version: original.versionId! })).status, 'success');
+  const resumed = await resumeRuleUpdates({ ...request, id: 'china-ips' });
   assert.equal(resumed.status, 'success', JSON.stringify(resumed));
   assert.equal(resumed.results[0].current?.versionId, original.versionId);
 
-  config.ruleSets[1] = ip('china-ip', 'replacement-name');
+  config.ruleSets[1] = ip('china-ips', 'replacement-name');
   env.configure(config);
   const conflict = await syncRules(request);
   assert.equal(conflict.status, 'partial', JSON.stringify(conflict));
-  const rejected = conflict.results.find(row => row.id === 'china-ip')!;
+  const rejected = conflict.results.find(row => row.id === 'china-ips')!;
   assert.equal(rejected.status, 'failed');
   assert.match(rejected.error!, /Existing subscription contract cannot change/);
   assert.deepEqual(rejected.current, resumed.results[0].current);
   const stable = await env.context.repository.snapshot();
-  assert.deepEqual(await stable.read('stable/china-ip/office-networks.srs'), originalBytes);
-  assert.equal(await stable.read('stable/china-ip/replacement-name.srs'), undefined);
+  assert.deepEqual(await stable.read('stable/china-ips/office-networks.srs'), originalBytes);
+  assert.equal(await stable.read('stable/china-ips/replacement-name.srs'), undefined);
 });
 
 test('gfw 经 sync 交付并可核验，非法 Git 更新保留 gfw 且不阻断独立规则集', async () => {
@@ -293,16 +293,16 @@ test('首次同步缺少单列表时该集未交付且无候选，其他三集�
 test('CIDR resume 输入失败保留当前并解除固定，不访问域名来源或改变兄弟固定', async () => {
   const env = fourSources(), request = { context: env.context };
   const first = await syncRules(request); assert.equal(first.status, 'success', JSON.stringify(first));
-  for (const id of ['openai', 'china-ip']) {
+  for (const id of ['openai', 'china-ips']) {
     const current = first.results.find(x => x.id === id)!.current!;
     assert.equal((await pinRuleVersion({ ...request, id, version: current.versionId! })).status, 'success');
   }
   const before = await getRulesStatus(request);
   env.changeCidr('invalid CIDR'); env.requests.length = 0;
-  const failed = await resumeRuleUpdates({ ...request, id: 'china-ip' });
+  const failed = await resumeRuleUpdates({ ...request, id: 'china-ips' });
   assert.equal(failed.status, 'failed'); assert.equal(failed.exitCode, 1);
   assert.equal(failed.results.length, 1); assert.equal(failed.results[0].control?.mode, 'auto');
-  assert.deepEqual(failed.results[0].current, before.rules?.find(x => x.id === 'china-ip')?.current);
+  assert.deepEqual(failed.results[0].current, before.rules?.find(x => x.id === 'china-ips')?.current);
   assert.ok(env.requests.length > 0 && env.requests.every(url => url.includes('gaoyifan/china-operator-ip')));
   const after = await getRulesStatus(request);
   for (const id of ['openai', 'anthropic', 'google-deepmind']) {
@@ -313,8 +313,8 @@ test('CIDR resume 输入失败保留当前并解除固定，不访问域名来�
   const retry = await syncRules({ context: { ...env.context } });
   assert.equal(retry.status, 'success', JSON.stringify(retry));
   assert.equal(retry.results.find(x => x.id === 'openai')?.status, 'pinned-skipped');
-  assert.equal(retry.results.find(x => x.id === 'china-ip')?.status, 'delivered');
-  assert.equal(retry.results.find(x => x.id === 'china-ip')?.control?.revision, failed.results[0].control?.revision);
+  assert.equal(retry.results.find(x => x.id === 'china-ips')?.status, 'delivered');
+  assert.equal(retry.results.find(x => x.id === 'china-ips')?.control?.revision, failed.results[0].control?.revision);
 });
 
 test('合法 ID constructor 经 sync、独立会话 status、pin 和 resume 保留版本身份', async () => {

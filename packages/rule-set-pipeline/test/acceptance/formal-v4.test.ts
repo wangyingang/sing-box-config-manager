@@ -24,7 +24,7 @@ import { downloadProbeFile, formalSourceVerifier, retryProbeRead } from './forma
 const exec = promisify(execFile);
 const positives: Record<string, string[]> = {
   openai: ['chatgpt.com'], anthropic: ['claude.ai'], 'google-deepmind': ['deepmind.google'],
-  'china-ip': ['223.5.5.5'], 'chatgpt-voice': ['102.37.57.54'],
+  'china-ips': ['223.5.5.5'], 'chatgpt-voice': ['102.37.57.54'],
   'china-domains': ['baidu.com'], global: ['google.com'], apple: ['apple.com'],
   microsoft: ['microsoft.com'], docker: ['docker.com'], github: ['github.com'],
   google: ['google.com'], youtube: ['youtube.com'], gfw: ['google.com'],
@@ -213,7 +213,7 @@ test('the 16 formal v4 rule sets deliver from an empty GitHub target', {
     assert.equal(rule.candidateCount, 1, id);
     if (previousRules.has(id)) assert.equal(current.candidateId, previousRules.get(id), id);
     assert.ok(rule.candidates.some(candidate => candidate.id === current.candidateId && candidate.current && candidate.selectable), id);
-    const expected = `stable/${id}/${id === 'china-ip' || id === 'chatgpt-voice' ? 'ips' : 'domains'}`;
+    const expected = `stable/${id}/${id === 'china-ips' || id === 'chatgpt-voice' ? 'ips' : 'domains'}`;
     assert.deepEqual(Object.keys(current.files).sort(), [expected + '.json', expected + '.srs']);
     const stablePrefix = `https://raw.githubusercontent.com/${ARTIFACT_REPOSITORY}/${target}/`;
     assert.deepEqual(rule.stableUrls.slice().sort(), [stablePrefix + expected + '.json', stablePrefix + expected + '.srs']);
@@ -260,7 +260,7 @@ test('the 16 formal v4 rule sets deliver from an empty GitHub target', {
       await writeFile(localPath, bytes);
       const matches = [];
       for (const [value, expected] of [...positives[id].map(value => [value, true] as const),
-        [id === 'china-ip' || id === 'chatgpt-voice' ? '192.0.2.1' : 'no-match-example.invalid', false] as const]) {
+        [id === 'china-ips' || id === 'chatgpt-voice' ? '192.0.2.1' : 'no-match-example.invalid', false] as const]) {
         const result: { stdout: string; stderr: string } = await exec(binary, ['rule-set', 'match', localPath, value, '--format', format]);
         const matched: boolean = (result.stdout + result.stderr).includes('match rules.');
         assert.equal(matched, expected, `${id} ${format} ${value}`);
