@@ -9,7 +9,7 @@
 - 每个格式入口包含完整 HTTPS 地址和无重复项的 `requiredCapabilities` 数组。地址不得带凭据、查询参数或片段。支持的能力为 `processMatching`、`packageMatching` 和 `dhcpDns`。同一地址在选中订阅中的格式及能力声明必须一致。
 - 宿主核验实际文件、稳定地址及其声明的用途和能力，并确认不同规则集的稳定文件路径互不冲突。Compiler 拒绝未知版本、字段、格式及能力，校验绑定的使用位置和 Client Profile，并要求同一 tag 的多个用途共用一个 SRS 地址。[JSON Schema](rule-subscription-v2.schema.json) · [单集示例](rule-subscription-v2.example.json) · [三集编译示例](../examples/three-rule-subscriptions-v2.json)
 
-例如，宿主可为 `china-ip` 的 `route` 和 `dns-response` 声明同一 `stable/china-ip/ips.srs` 地址，并将 `dns-query` 标为不可用。这样，一份 Recipe 可以用同一 tag 在路由和 DNS 响应条件中匹配 IP。将这个 tag 用于 DNS 请求会得到编译诊断。[客户端集成用例](../../rule-set-pipeline/test/integration/rules-cidr-client.test.ts)
+例如，宿主可为 `china-ips` 的 `route` 和 `dns-response` 声明同一 `stable/china-ips/ips.srs` 地址，并将 `dns-query` 标为不可用。这样，一份 Recipe 可以用同一 tag 在路由和 DNS 响应条件中匹配 IP。将这个 tag 用于 DNS 请求会得到编译诊断。[客户端集成用例](../../rule-set-pipeline/test/integration/rules-cidr-client.test.ts)
 
 ## 与规则交付的关系
 

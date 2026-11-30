@@ -199,7 +199,7 @@ test('GitHub 自动生命周期：真实配置 push、五操作共享语义、�
     await request(ARTIFACT_REPOSITORY, 'git/refs', { ref: `refs/heads/${target}`, sha: artifactHead });
     ownedRefs.add(ARTIFACT_REPOSITORY);
     const official = formalConfiguration();
-    const template = official.ruleSets.find(rule => rule.id === 'china-ip')!;
+    const template = official.ruleSets.find(rule => rule.id === 'china-ips')!;
     const rule = (id: string) => ({ ...template, id, source: id, stablePath: `stable/${id}` });
     const source = (path: string) => ({ repository: sourceRepository, version: 'git-branch' as const, branch: target,
       input: { format: 'cidr-text' as const, path: `test-input/${path}.txt` } });

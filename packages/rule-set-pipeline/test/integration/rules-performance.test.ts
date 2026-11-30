@@ -121,7 +121,7 @@ test('固定 URL 与 Git 输入更新后同语义保留交付，零编译和加�
   const { wrapper, take } = await traceNative(t);
   const env = cleanupEnvironment(wrapper, 'main');
   const config = formalConfiguration();
-  config.ruleSets = config.ruleSets.filter(rule => ['openai', 'china-ip'].includes(rule.id));
+  config.ruleSets = config.ruleSets.filter(rule => ['openai', 'china-ips'].includes(rule.id));
   env.configure(config);
   let revision = 'a', cidr = '192.0.2.0/24\n2001:db8::/32\n';
   const fetcher = env.context.fetch!;
@@ -158,7 +158,7 @@ test('固定 URL 与 Git 输入更新后同语义保留交付，零编译和加�
   assert.equal(env.heads.get('main'), stableHead);
   const observed = await getRulesStatus(request);
   const release = observed.rules!.find(rule => rule.id === 'openai')!.successfulInput;
-  const git = observed.rules!.find(rule => rule.id === 'china-ip')!.successfulInput;
+  const git = observed.rules!.find(rule => rule.id === 'china-ips')!.successfulInput;
   assert.equal(release?.source.inputSha256, sha256(env.dlcInput()));
   assert.ok(git && 'commit' in git.source); assert.equal(git.source.commit, 'b'.repeat(40));
   for (const result of next.results) {
@@ -175,7 +175,7 @@ test('固定 URL 与 Git 输入更新后同语义保留交付，零编译和加�
   assert.equal(env.requests.filter(url => url.endsWith('/dlc.dat_plain.yml')).length, 1);
   for (const result of repeated.results) {
     assert.ok(result.verified?.includes(result.id === 'openai' ? 'normalized-content' : 'source-identity'));
-    if (result.id === 'china-ip') assert.ok(result.reliedOn?.includes('historical-normalized-content'));
+    if (result.id === 'china-ips') assert.ok(result.reliedOn?.includes('historical-normalized-content'));
   }
   assert.equal(env.writes.length, writes);
   assert.deepEqual(await take(), noNativeValidation);
@@ -198,7 +198,7 @@ test('Git 分支移动后只复用可信的同路径 blob，缺失或改变时�
   const { wrapper, take } = await traceNative(t);
   const env = cleanupEnvironment(wrapper, 'main');
   const config = formalConfiguration();
-  config.ruleSets = config.ruleSets.filter(rule => rule.id === 'china-ip');
+  config.ruleSets = config.ruleSets.filter(rule => rule.id === 'china-ips');
   const input = config.sources[config.ruleSets[0].source];
   assert.equal(input.version, 'git-branch');
   input.input.path = 'lists/china46.txt';
@@ -826,7 +826,7 @@ test('原有五集首次交付回读 20 个规则地址，重复同步保持当�
   const unchanged = await syncRules({ context: env.context });
   assert.equal(unchanged.status, 'success', JSON.stringify(unchanged));
   assert.deepEqual(unchanged.results.map(rule => rule.current), result.results.map(rule => rule.current));
-  assert.ok(unchanged.results.every(rule => rule.status === 'unchanged' && rule.verified?.includes(rule.id === 'china-ip' ? 'source-identity' : 'normalized-content')));
+  assert.ok(unchanged.results.every(rule => rule.status === 'unchanged' && rule.verified?.includes(rule.id === 'china-ips' ? 'source-identity' : 'normalized-content')));
   assert.equal(gitBodies, 0); assert.equal(voiceBodies, 2);
   assert.equal(env.requests.filter(url => url.endsWith('/dlc.dat_plain.yml')).length, 1);
   assert.equal(env.requests.filter(url => url.endsWith('/dlc.dat_plain.yml.sha256sum')).length, 1);

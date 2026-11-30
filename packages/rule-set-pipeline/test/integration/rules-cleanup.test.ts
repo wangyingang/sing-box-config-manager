@@ -35,7 +35,7 @@ async function retainedFixture(target: string) {
 async function prepareRetainedHistory(target: string) {
   const env = fourSetCleanupEnvironment(binary!, target);
   const config = env.config();
-  const cidrDefinition = config.ruleSets.find(rule => rule.id === 'china-ip')!;
+  const cidrDefinition = config.ruleSets.find(rule => rule.id === 'china-ips')!;
   cidrDefinition.artifact = 'office-networks';
   env.configure(config);
   env.clock('2026-09-01T00:00:00.000Z');
@@ -43,23 +43,23 @@ async function prepareRetainedHistory(target: string) {
   const expired = current(first);
   const pinned = current(first, 'anthropic');
   const protectedCurrent = current(first, 'google-deepmind');
-  const cidr = [current(first, 'china-ip')];
+  const cidr = [current(first, 'china-ips')];
   success(await pinRuleVersion({ ...request(env), id: 'anthropic', version: pinned.versionId! }));
   env.clock('2026-10-17T00:00:00.000Z');
   env.upstream({ openai: 'domain:boundary.example' });
   env.changeCidr('192.0.2.128/25\n2001:db8:2::/48\n');
   const boundaryResult = success(await syncRules(request(env)));
-  const boundary = current(boundaryResult); cidr.push(current(boundaryResult, 'china-ip'));
+  const boundary = current(boundaryResult); cidr.push(current(boundaryResult, 'china-ips'));
   env.clock('2026-11-01T00:00:00.000Z');
   env.upstream({ openai: 'domain:recent.example' });
   env.changeCidr('198.51.100.0/25\n2001:db8:3::/48\n');
   const recentResult = success(await syncRules(request(env)));
-  const recent = current(recentResult); cidr.push(current(recentResult, 'china-ip'));
+  const recent = current(recentResult); cidr.push(current(recentResult, 'china-ips'));
   env.clock('2026-11-16T00:00:00.000Z');
   env.upstream({ openai: 'domain:current.example' });
   env.changeCidr('198.51.100.128/25\n2001:db8:4::/48\n');
   const latestResult = success(await syncRules(request(env)));
-  const latest = current(latestResult); cidr.push(current(latestResult, 'china-ip'));
+  const latest = current(latestResult); cidr.push(current(latestResult, 'china-ips'));
   return { checkpoint: env.checkpoint(), versions: { expired, pinned, boundary, recent, latest, cidr, protectedCurrent,
     retained: [pinned, protectedCurrent, boundary, recent, latest, ...cidr.slice(1)] } };
 }
@@ -151,7 +151,7 @@ for (const target of ['acceptance-issue-85', 'main']) {
   test(`${target}: 四集含 CIDR 按首次发布时间保留多版本，两轮清理后旧历史不可用仍可查询和 pin`, { skip: !binary, timeout: 120_000 }, async () => {
     const { env, expired, pinned, boundary, recent, latest, cidr, retained } = await retainedFixture(target);
     const beforeBytes = await stableBytes(env);
-    assert.ok(beforeBytes['stable/china-ip/office-networks.srs']);
+    assert.ok(beforeBytes['stable/china-ips/office-networks.srs']);
     const beforeJournal = await env.journal();
     const oldHeads = new Set(env.trees.keys());
     env.heads.set('unrelated-work', env.heads.get(env.context.repository.branch)!);
@@ -219,8 +219,8 @@ for (const target of ['acceptance-issue-85', 'main']) {
 
     const selected = success(await pinRuleVersion({ ...request(env), id: 'openai', version: boundary.versionId! }));
     assert.equal(current(selected).candidateId, boundary.candidateId);
-    const selectedCidr = success(await pinRuleVersion({ ...request(env), id: 'china-ip', version: cidr[1].versionId! }));
-    assert.equal(current(selectedCidr, 'china-ip').candidateId, cidr[1].candidateId);
+    const selectedCidr = success(await pinRuleVersion({ ...request(env), id: 'china-ips', version: cidr[1].versionId! }));
+    assert.equal(current(selectedCidr, 'china-ips').candidateId, cidr[1].candidateId);
     const secondBytes = await stableBytes(env);
     env.clock('2026-12-02T00:00:00.000Z');
     const secondDiscard = [recent.candidateId, cidr[2].candidateId];

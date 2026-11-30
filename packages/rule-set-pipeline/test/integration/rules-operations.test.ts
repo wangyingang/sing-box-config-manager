@@ -256,3 +256,24 @@ for (const stage of ['evidence', 'metadata'] as const) test(`${stage}阶段已�
   }
   assert.deepEqual(await (await repository.snapshot()).read(`candidates/${candidate.id}/build.json`), build);
 });
+
+test('规则集改名删除旧订阅，构建失败后可重试新订阅', { skip: !binary }, async () => {
+  const env = rulesEnvironment(binary!); const request = { context: env.context };
+  const initial = env.config();
+  initial.ruleSets = [{ ...initial.ruleSets[0], id: 'china-ip', stablePath: 'stable/china-ip' }];
+  env.configure(initial);
+  const first = await syncRules(request);
+  assert.equal(first.status, 'success', JSON.stringify(first));
+  const renamed = env.config();
+  renamed.ruleSets = [{ ...renamed.ruleSets[0], id: 'china-ips', stablePath: 'stable/china-ips' }];
+  env.configure(renamed); env.failSource(true);
+  const failed = await syncRules(request);
+  assert.equal(failed.results.find(result => result.id === 'china-ip')?.status, 'deleted');
+  assert.equal(failed.results.find(result => result.id === 'china-ips')?.status, 'failed');
+  assert.ok(!(await env.context.repository.snapshot()).paths.some(path => path.startsWith('stable/china-ip/')));
+  env.failSource(false);
+  const retried = await syncRules(request);
+  assert.equal(retried.status, 'success', JSON.stringify(retried));
+  assert.equal(retried.results.find(result => result.id === 'china-ips')?.status, 'delivered');
+  assert.ok((await env.context.repository.snapshot()).paths.some(path => path.startsWith('stable/china-ips/')));
+});

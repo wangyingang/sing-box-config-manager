@@ -8,13 +8,13 @@ test('historical v3 configuration maps compatible v2 subscription usages to the 
     const historical = parseProjectedConfiguration(readV3Fixture());
     const configuration = parseProjectedConfiguration(JSON.stringify({ ...historical, target: { ...historical.target, branch } }));
     const subscriptions = configuredSubscriptions(configuration);
-    assert.deepEqual(Object.keys(subscriptions), ['openai', 'anthropic', 'google-deepmind', 'china-ip', 'chatgpt-voice',
+    assert.deepEqual(Object.keys(subscriptions), ['openai', 'anthropic', 'google-deepmind', 'china-ips', 'chatgpt-voice',
       'china-domains', 'global', 'apple', 'microsoft', 'docker', 'github', 'google', 'youtube', 'gfw', 'onedrive', 'stream']);
     for (const [id, subscription] of Object.entries(subscriptions)) {
       assert.equal(subscription.systemRuleSetId, id);
       const route = subscription.projections.route;
       const prefix = `https://raw.githubusercontent.com/wangyingang/sing-box-rule-artifacts/${branch}/stable/${id}`;
-      const ip = id === 'china-ip' || id === 'chatgpt-voice';
+      const ip = id === 'china-ips' || id === 'chatgpt-voice';
       const stem = ip ? 'ips' : 'domains';
       assert.deepEqual(route, { formats: {
         binary: { url: `${prefix}/${stem}.srs`, requiredCapabilities: [] },

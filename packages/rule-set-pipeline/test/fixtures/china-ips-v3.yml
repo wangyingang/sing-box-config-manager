@@ -13,10 +13,10 @@ sources:
       format: cidr-text
       path: china46.txt
 ruleSets:
-  - id: china-ip
+  - id: china-ips
     source: china-operator-ip
     list: all
-    stablePath: stable/china-ip
+    stablePath: stable/china-ips
     usages:
       route: { artifact: route }
       dns-query: { unavailable: empty }

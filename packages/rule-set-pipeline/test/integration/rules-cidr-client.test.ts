@@ -24,8 +24,8 @@ import { rulesEnvironment } from '../fixtures/rules-environment.js';
 const binary = process.env.SING_BOX_TEST_BINARY;
 if (!binary) throw new Error('Set SING_BOX_TEST_BINARY to an absolute 1.14.4 binary path');
 const branch = 'acceptance-issue-97-cidr';
-const id = 'china-ip';
-const path = 'stable/china-ip';
+const id = 'china-ips';
+const path = 'stable/china-ips';
 const ruleUrl = (ref: string, file: string) => `https://raw.githubusercontent.com/${ARTIFACT_REPOSITORY}/${ref}/${path}/${file}`;
 const format = (file: string) => ({ url: ruleUrl(branch, file), requiredCapabilities: [] });
 const formats = { binary: format('ips.srs'), source: format('ips.json') };
@@ -112,7 +112,7 @@ function dnsProbe(port: number, index: number) {
   });
 }
 
-test('同一真实客户端观察 china-ip sync、pin、resume 和缓存恢复', { timeout: 70_000 }, async t => {
+test('同一真实客户端观察 china-ips sync、pin、resume 和缓存恢复', { timeout: 70_000 }, async t => {
   const env = await fixture();
   const request = { context: env.context };
   const first = await syncRules(request);
@@ -122,7 +122,7 @@ test('同一真实客户端观察 china-ip sync、pin、resume 和缓存恢复',
   assert.deepEqual(activeA.subscription, { schemaVersion: 3, systemRuleSetId: id, targetVersion: '1.14.4', sourceFormatVersion: 4,
     formats: { binary: { url: formats.binary.url }, source: { url: formats.source.url } } });
 
-  const clientDir = await mkdtemp(join(tmpdir(), 'china-ip-client-'));
+  const clientDir = await mkdtemp(join(tmpdir(), 'china-ips-client-'));
   const servers: Server[] = [], sockets = new Set<Duplex>();
   const upstream = createSocket('udp4');
   let child: ChildProcess | undefined, log = '', bound = false;
@@ -202,7 +202,7 @@ test('同一真实客户端观察 china-ip sync、pin、resume 和缓存恢复',
     upstream.send(Buffer.concat([packet.subarray(0, dnsQuestion(0, target.qtype).length), record, answer]), remote.port, remote.address);
   });
 
-  const template = { schemaVersion: 2, id: 'china-ip-client', revision: '1', targetVersion: '1.14.4',
+  const template = { schemaVersion: 2, id: 'china-ips-client', revision: '1', targetVersion: '1.14.4',
     defaults: { log: { level: 'debug' }, dns: { final: 'loopback' }, route: { final: 'direct' } },
     resources: {
       inbounds: [{ type: 'mixed', tag: 'route-probe', listen: '127.0.0.1', listen_port: routePort }],
@@ -212,7 +212,7 @@ test('同一真实客户端观察 china-ip sync、pin、resume 和缓存恢复',
   } satisfies RecipeCompileInput['dependencies']['templates'][number];
   const input = { params: { ecs: null }, dependencies: { templates: [template], nodes: [], subscriptions: [subscription] },
     recipe: { schemaVersion: 2, id: template.id, revision: '1', profile: 'macos-standalone', templateRef: { id: template.id, revision: '1' },
-      resources: { ruleSets: [{ kind: 'subscription', tag: 'china-ip', subscriptionRef: { systemRuleSetId: id, usages: ['route', 'dns-response'] } }] },
+      resources: { ruleSets: [{ kind: 'subscription', tag: 'china-ips', subscriptionRef: { systemRuleSetId: id, usages: ['route', 'dns-response'] } }] },
       routeSteps: [
         { id: 'dns', rule: { port: 53, action: 'hijack-dns' } },
         { id: 'match', rule: { rule_set: id, action: 'route', outbound: 'matched' } },
@@ -336,8 +336,8 @@ test('同一真实客户端观察 china-ip sync、pin、resume 和缓存恢复',
   await observe(1);
   assert.equal(child!.pid, pid);
   const faults = [];
-  for (const [fault, pattern] of [['download-failure', /fetch rule-set china-ip:.*503/],
-    ['load-failure', /fetch rule-set china-ip:.*invalid sing-box rule-set file/]] as const) {
+  for (const [fault, pattern] of [['download-failure', /fetch rule-set china-ips:.*503/],
+    ['load-failure', /fetch rule-set china-ips:.*invalid sing-box rule-set file/]] as const) {
     const before = log.length;
     mode = fault;
     await until(() => pattern.test(log.slice(before)), fault);
@@ -354,7 +354,7 @@ test('同一真实客户端观察 china-ip sync、pin、resume 和缓存恢复',
   const restartedPid = await start();
   assert.notEqual(restartedPid, pid);
   await observe(1);
-  await until(() => /fetch rule-set china-ip:/.test(log.slice(offline)), 'Offline refresh must fail');
+  await until(() => /fetch rule-set china-ips:/.test(log.slice(offline)), 'Offline refresh must fail');
   await probe(1);
   assert.equal(deliveries, delivered);
   assert.equal(await readFile(configPath, 'utf8'), configBytes);

@@ -61,12 +61,12 @@ ruleSets:
       list: google-deepmind
     publishPath: stable/google-deepmind
     artifact: domains
-  china-ip:
+  china-ips:
     data:
       source: china-operator-ip
       file: china46.txt
       format: cidr-text
-    publishPath: stable/china-ip
+    publishPath: stable/china-ips
     artifact: ips
   chatgpt-voice:
     data:

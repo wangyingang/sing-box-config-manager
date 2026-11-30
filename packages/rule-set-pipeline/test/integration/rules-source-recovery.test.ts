@@ -70,7 +70,7 @@ function gitEnvironment(artifact = 'route') {
   const env = cleanupEnvironment(binary!, 'main'), config = env.config();
   config.sources = { cidr: { repository: 'gaoyifan/china-operator-ip', version: 'git-branch', branch: 'ip-lists',
     input: { format: 'cidr-text', path: 'china46.txt' } } };
-  config.ruleSets = [{ id: 'china-ip', source: 'cidr', stablePath: 'stable/china-ip', artifact }];
+  config.ruleSets = [{ id: 'china-ips', source: 'cidr', stablePath: 'stable/china-ips', artifact }];
   env.configure(config);
   const fixed = 'a'.repeat(40), latest = 'b'.repeat(40);
   const original = '192.0.2.0/24\n2001:db8::/32\n';
@@ -127,7 +127,7 @@ for (const file of ['office-networks.json', 'office-networks.srs']) {
     assert.deepEqual(env.requests, [`https://raw.githubusercontent.com/gaoyifan/china-operator-ip/${env.fixed}/china46.txt`]);
     for (const path of retained.keys()) assert.equal(env.writes.filter(write => Object.hasOwn(write.files, path)).length, 1, path);
     const stable = await bytesUnder(env, 'stable/', 'main');
-    const stableFile = stable.get(`stable/china-ip/${file}`);
+    const stableFile = stable.get(`stable/china-ips/${file}`);
     assert.ok(stableFile);
     assert.deepEqual(stableFile, (await bytesUnder(env, `candidates/${candidate.id}/`)).get(`candidates/${candidate.id}/${file}`));
   });
@@ -191,7 +191,7 @@ for (const stage of ['metadata', 'evidence']) test(`Git/CIDR ${stage} 恢复拒�
     assert.equal(recovered.status, 'success', JSON.stringify(recovered));
     assert.equal(recovered.results[0].current?.candidateId, candidate.id);
     assert.equal(recovered.results[0].current?.versionId, candidate.versionId);
-    assert.ok(recovered.results[0].current?.files['stable/china-ip/office-networks.srs']);
+    assert.ok(recovered.results[0].current?.files['stable/china-ips/office-networks.srs']);
   }
 });
 

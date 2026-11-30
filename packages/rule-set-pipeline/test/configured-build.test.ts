@@ -47,12 +47,12 @@ test('配置在写入前拒绝旧格式、无效来源、用途、身份和目�
 
 test('非法产物名、记录冲突及共用用途错误在读取上游前拒绝', async () => {
   const cases = [
-    ...['', '../outside', 'a/b', 'ips.json', 'ips.srs', 'a'.repeat(251)].map(name => ['china-ip', name, name, /basename/] as const),
+    ...['', '../outside', 'a/b', 'ips.json', 'ips.srs', 'a'.repeat(251)].map(name => ['china-ips', name, name, /basename/] as const),
     ...['activation', 'manifest', 'build', 'readback', 'source', 'conversion-report'].map(name => [
-      'china-ip', name, name, /conflicts with metadata/,
+      'china-ips', name, name, /conflicts with metadata/,
     ] as const),
     ['chatgpt-voice', 'chatgpt-voice', 'chatgpt-voice', /conflicts with metadata or an input snapshot/] as const,
-    ['china-ip', 'office-networks', 'other', /dns-response must share the route artifact basename/] as const,
+    ['china-ips', 'office-networks', 'other', /dns-response must share the route artifact basename/] as const,
   ];
   for (const [id, route, response, error] of cases) {
     const configuration = parseProjectedConfiguration(readV3Fixture());
@@ -60,7 +60,7 @@ test('非法产物名、记录冲突及共用用途错误在读取上游前拒�
     rule.usages.route = { artifact: route };
     rule.usages['dns-response'] = { artifact: response };
     await assert.rejects(buildConfiguredCommit({
-      configuration: JSON.stringify(configuration), selectedIds: ['china-ip'], binary: '/unused',
+      configuration: JSON.stringify(configuration), selectedIds: ['china-ips'], binary: '/unused',
       github: { fetch: async () => assert.fail('Invalid artifact must fail before source access') },
     }), new RegExp(`Rule set ${id}, source .*${error.source}`));
   }

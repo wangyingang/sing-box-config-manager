@@ -70,12 +70,12 @@ pnpm rules sync --config /path/to/rulesets-draft.yml --dry-run --json
 
 每集从一个来源选择整份文件或命名列表，可按格式筛选。构建将结果写到 `publishPath/artifact.json` 和 `publishPath/artifact.srs`，基名最多 250 个字符，可使用小写 ASCII 字母、数字、连字符和下划线。更新已有交付时，Pipeline 核对这两个稳定地址与当前交付记录一致。
 
-正式配置保留 16 个独立的 `stable/<id>` 目录。`china-ip` 与 `chatgpt-voice` 的基名为 `ips`，其余 14 集为 `domains`。`global` 选择 V2Fly 的 `geolocation-!cn`，其余 V2Fly 集选择同名列表。客户端配置决定规则的用途和匹配顺序。
+正式配置保留 16 个独立的 `stable/<id>` 目录。`china-ips` 与 `chatgpt-voice` 的基名为 `ips`，其余 14 集为 `domains`。`global` 选择 V2Fly 的 `geolocation-!cn`，其余 V2Fly 集选择同名列表。客户端配置决定规则的用途和匹配顺序。
 
 - `gfw` 从 GitHub 分支读取逐行域名后缀。[Loyalsoldier 的 `release:gfw.txt`](https://github.com/Loyalsoldier/v2ray-rules-dat/blob/release/gfw.txt)
 - `onedrive` 从 Clash 清单选择 `DOMAIN-SUFFIX` 和 `DOMAIN-KEYWORD`。[blackmatrix7 的 `master:rule/Clash/OneDrive/OneDrive.list`](https://github.com/blackmatrix7/ios_rule_script/blob/master/rule/Clash/OneDrive/OneDrive.list)
 - `stream` 从 GitHub 分支读取 sing-box Source Format v2，保留精确域名、后缀和关键词的原生匹配结构。[Sukka 的 `master:sing-box/non_ip/stream.json`](https://github.com/SukkaLab/ruleset.skk.moe/blob/master/sing-box/non_ip/stream.json)
-- `china-ip` 从 GitHub 分支读取逐行 IPv4/IPv6 CIDR。[gaoyifan 的 `ip-lists:china46.txt`](https://github.com/gaoyifan/china-operator-ip/blob/ip-lists/china46.txt)
+- `china-ips` 从 GitHub 分支读取逐行 IPv4/IPv6 CIDR。[gaoyifan 的 `ip-lists:china46.txt`](https://github.com/gaoyifan/china-operator-ip/blob/ip-lists/china46.txt)
 - `china-domains` 从 GitHub 分支读取 `sing-box-srs`。Pipeline 按 commit 下载并保存原始 SRS，用 sing-box 解码后保留规则结构，交付 v4 JSON 和重新编译的 SRS。解码失败或规则超出 Source Format v4 时，整份输入构建失败。中断恢复使用候选保存的原始输入。[SagerNet 的 `rule-set:geosite-geolocation-cn.srs`](https://github.com/SagerNet/sing-geosite/blob/rule-set/geosite-geolocation-cn.srs)
 - `chatgpt-voice` 从固定 URL 读取 IPv4/IPv6 CIDR。客户端策略可另按 OpenAI 网络说明约束 UDP 3478 或 TCP 443。[OpenAI 官方输入](https://openai.com/chatgpt-voice.json) · [OpenAI 网络说明](https://help.openai.com/en/articles/9247338-network-recommendations-for-chatgpt-errors-on-web-and-apps#chatgpt-voice-firewall-settings)
 
@@ -319,7 +319,7 @@ const cleanupPreview = await cleanupRuleHistory({ dryRun: true });
 
 Pipeline 的交付记录通过 `subscription.formats` 提供当前版本的两个稳定地址，记录路径为 `<publishPath>/_delivery/<artifact>.json`。每次交付前核对候选、稳定地址和实际规则字节。
 
-客户端按配置中的稳定地址获取 JSON 或 SRS。v4 切换后，14 个域名集沿用原地址。`china-ip` 和 `chatgpt-voice` 的旧 `route.json`、`route.srs` 已退役，引用这两个集时使用各自目录下的 `ips.json`、`ips.srs`。[两个 IP 集的订阅文件改名](#两个-ip-集的订阅文件改名)
+客户端按配置中的稳定地址获取 JSON 或 SRS。`china-ips` 使用 `stable/china-ips/ips.json` 和 `stable/china-ips/ips.srs`。从 `china-ip` 改名后，sync 会先删除旧规则集的稳定地址和候选，再构建新规则集；新构建失败时旧地址也不会保留。客户端须在新地址交付后更新引用。v4 切换时，`china-ip` 和 `chatgpt-voice` 的旧 `route.json`、`route.srs` 已退役。[两个 IP 集的订阅文件改名](#两个-ip-集的订阅文件改名)
 
 Recipe／Template v2 通过宿主提供的 Rule Subscription v2 选择规则集及用途。配置快照保存选中的订阅声明，客户端按自身更新机制获取稳定地址上的版本，包括管理者通过 `pin` 选定的版本。[Compiler 订阅输入](../config-compiler/contracts/rule-subscription-v2.md)
 

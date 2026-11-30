@@ -33,7 +33,7 @@ async function prepareVersions(target: string) {
   const config = env.config();
   config.sources.cidr = { repository: 'gaoyifan/china-operator-ip', version: 'git-branch', branch: 'ip-lists',
     input: { format: 'cidr-text', path: 'china46.txt' } };
-  config.ruleSets[1] = { id: 'china-ip', source: 'cidr', stablePath: 'stable/china-ip', artifact: 'route' };
+  config.ruleSets[1] = { id: 'china-ips', source: 'cidr', stablePath: 'stable/china-ips', artifact: 'route' };
   env.configure(config);
   const first = await syncRules({ context: env.context });
   assert.equal(first.status, 'success', JSON.stringify(first));
@@ -94,7 +94,7 @@ async function replaceSrs(env: Parameters<typeof damage>[0], candidate: RuleCand
 test('候选证据边界逐项拒绝损坏；status 只读且 pin 保留当前及兄弟集字节', async t => {
   type Corruption = (d: Awaited<ReturnType<typeof damage>>) => Promise<void> | void;
   const cases: [string, RegExp, Corruption][] = [
-    ['wrong-rule', /identity mismatch/, d => d.change('manifest.json', m => { m.id = 'china-ip'; })],
+    ['wrong-rule', /identity mismatch/, d => d.change('manifest.json', m => { m.id = 'china-ips'; })],
     ['duplicate-artifact', /Duplicate artifact identity/, d => d.change('manifest.json', m => { m.artifacts[1].id = m.artifacts[0].id; })],
     ['extra-artifact', /Invalid Artifact Manifest/, d => d.change('manifest.json', m => { m.artifacts.push({ ...m.artifacts[0], id: 'extra' }); })],
     ...['domains.json', 'domains.srs', 'manifest.json', 'build.json', 'readback.json']
@@ -124,7 +124,7 @@ test('候选证据边界逐项拒绝损坏；status 只读且 pin 保留当前�
     })],
     ['source-binding', /Incomplete native validation record/, d => d.change('build.json', b => { b.source.url = 'https://other.example.test/rules'; })],
     ['tools', /Build identity mismatch/, d => d.change('build.json', b => { b.tools.yaml = 'wrong'; })],
-    ['build-identity', /Configured build identity/, d => d.change('build.json', b => { b.id = 'china-ip'; })],
+    ['build-identity', /Configured build identity/, d => d.change('build.json', b => { b.id = 'china-ips'; })],
     ['build-target', /Configured build identity/, d => d.change('build.json', b => { b.target.branch = 'other'; })],
     ...[null, { artifactManifest: 2, sourceFormat: 4, buildRecord: 2 },
       { artifactManifest: 1, sourceFormat: 4 }, { artifactManifest: 2, sourceFormat: 4, buildRecord: 4 }]
@@ -234,7 +234,7 @@ test('摘要随 SRS 篡改更新仍过不了真实原生 pin；域名与 CIDR �
   for (const current of first.results.map(result => result.current!)) await t.test(current.logicalId, async () => {
     const env = await versions();
     const candidate = (await env.journal()).candidates[current.candidateId];
-    await replaceSrs(env, candidate, candidate.logicalId === 'china-ip' ? 'route' : 'domains');
+    await replaceSrs(env, candidate, candidate.logicalId === 'china-ips' ? 'route' : 'domains');
     const status = await getRulesStatus({ context: env.context });
     assert.equal(status.rules!.find(rule => rule.id === current.logicalId)?.candidates.find(entry => entry.id === candidate.id)?.selectable, true);
     const before = await stableBytes(env), writes = env.writes.length, heads = new Map(env.heads);
@@ -316,7 +316,7 @@ test('当前订阅或交付损坏时拒绝 pin；订阅字段顺序不改变契�
       const record = JSON.parse(tree.get(path)!.toString()), formats = record.subscription.formats;
       if (fault === 'missing') delete record.subscription;
       if (fault === 'schema') record.subscription.schemaVersion = 1;
-      if (fault === 'identity') record.subscription.systemRuleSetId = 'china-ip';
+      if (fault === 'identity') record.subscription.systemRuleSetId = 'china-ips';
       if (fault === 'repository') formats.binary.url = formats.binary.url.replace('sing-box-rule-artifacts', 'untrusted');
       if (fault === 'branch') formats.binary.url = formats.binary.url.replace('/main/', '/other/');
       if (fault === 'path') formats.binary.url = formats.binary.url.replace('/stable/', '/stable/../');
@@ -410,13 +410,13 @@ test('合格但从未交付的保留候选可以 pin，其他规则的版本不�
   assert.equal(status.rules!.find(rule => rule.id === 'openai')!.candidates.find(entry => entry.id === candidate.id)?.selectable, true);
   assert.ok(!env.writes.some(write => write.branch === 'main' && Object.values(write.files).some(bytes => bytes?.includes(Buffer.from(candidate.id)))));
   const heads = new Map(env.heads), writes = env.writes.length;
-  assert.equal((await pinRuleVersion({ context: env.context, id: 'china-ip', version: candidate.versionId! })).status, 'failed');
+  assert.equal((await pinRuleVersion({ context: env.context, id: 'china-ips', version: candidate.versionId! })).status, 'failed');
   assert.equal(env.writes.length, writes); assert.deepEqual(env.heads, heads);
   const before = await stableBytes(env);
   const selected = await pinRuleVersion({ context: env.context, id: 'openai', version: candidate.versionId! });
   assert.equal(selected.status, 'success', JSON.stringify(selected));
   assert.equal(selected.results[0].current?.candidateId, candidate.id);
-  for (const [path, bytes] of before) if (path.startsWith('stable/china-ip/')) assert.deepEqual((await stableBytes(env)).get(path), bytes);
+  for (const [path, bytes] of before) if (path.startsWith('stable/china-ips/')) assert.deepEqual((await stableBytes(env)).get(path), bytes);
 });
 
 for (const target of ['acceptance-selection', 'main']) {
@@ -495,7 +495,7 @@ for (const target of ['acceptance-selection', 'main']) {
         assert.equal(stableWrites() - originalWrites, 1);
         assert.equal(env.writes.length - originalTotal, 3, 'lost responses must not duplicate registration, stable delivery or completion');
         assert.equal((await env.journal()).pendingDelivery, undefined);
-        for (const [path, bytes] of before) if (path.startsWith('stable/china-ip/')) assert.deepEqual((await stableBytes(env)).get(path), bytes, path);
+        for (const [path, bytes] of before) if (path.startsWith('stable/china-ips/')) assert.deepEqual((await stableBytes(env)).get(path), bytes, path);
       } finally { repo.snapshot = snapshot; repo.download = download; repo.commit = commit; }
     });
   });

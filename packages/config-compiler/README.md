@@ -184,10 +184,10 @@ v2 不接受该绑定。迁移需要新 Recipe／Template 修订、显式改绑�
 节点、模板和 Client Profile 的固定引用规则不变。
 
 在三集示例中，宿主为 `openai`、`anthropic` 和 `google-deepmind` 声明 Route 和 DNS Query。
-双栈客户端测试为 `china-ip` 声明 Route 和 DNS Response。需要在两个位置使用同一个 `china-ip` tag 时，
-绑定可写为 `subscriptionRef: { systemRuleSetId: 'china-ip', usages: ['route', 'dns-response'] }`。
+双栈客户端测试为 `china-ips` 声明 Route 和 DNS Response。需要在两个位置使用同一个 `china-ips` tag 时，
+绑定可写为 `subscriptionRef: { systemRuleSetId: 'china-ips', usages: ['route', 'dns-response'] }`。
 两种用途共用稳定 SRS，DNS 响应匹配仍须引用已经执行 `evaluate` 的响应。
-在这份声明下，绑定 `china-ip` 的 `dns-query` 会导致编译失败。参见 [三集可编译示例](examples/three-rule-subscriptions-v2.json)
+在这份声明下，绑定 `china-ips` 的 `dns-query` 会导致编译失败。参见 [三集可编译示例](examples/three-rule-subscriptions-v2.json)
 和 [双栈客户端集成测试](../rule-set-pipeline/test/integration/rules-cidr-client.test.ts)。
 单集订阅的初次交付范围见 [#17 验证记录](docs/verification/issue-17.md)。
 
