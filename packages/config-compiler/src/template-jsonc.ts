@@ -28,6 +28,17 @@ export function pointer(path: JSONPath): string {
   return path.map((part) => '/' + String(part).replaceAll('~', '~0').replaceAll('/', '~1')).join('');
 }
 
+export function nativeRuleOption(rule: Node, name: string): Node | undefined {
+  if (rule.type !== 'object') return;
+  // The native JSON decoder also accepts case variants when the caller's Schema allows them.
+  let value: Node | undefined;
+  for (const property of rule.children ?? []) {
+    const [key, field] = property.children ?? [];
+    if (key?.value.toLowerCase() === name) value = field;
+  }
+  return value;
+}
+
 export function isClientSubnetField(path: JSONPath): boolean {
   const option = (part: string | number | undefined) => typeof part === 'string' ? part.toLowerCase() : undefined;
   if (option(path.at(-1)) !== 'client_subnet') return false;

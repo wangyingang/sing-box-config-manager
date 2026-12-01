@@ -68,7 +68,7 @@ test('template authors see each incompatible platform and the original nested ru
 { "route": { "rules": [
   { "domain": "first.example", "action": "reject" },
   // @platforms android, windows, macos-standalone
-  { "type": "logical", "mode": "or", "rules": [
+  { "TYPE": "logical", "mode": "or", "rules": [
     { "package_name": ["example.app"] },
     { "domain": "fallback.example" }
   ], "action": "reject" },
@@ -82,7 +82,7 @@ test('template authors see each incompatible platform and the original nested ru
     ['error', '/route/rules/2/process_name', 10, 'android'],
   ]);
 
-  const expanded = expandTemplate({ template: invalid, platform: 'windows', target });
+  const expanded = expandTemplate({ template: invalid, platform: 'windows', target: { ...target, schema: true } });
   assert.equal(expanded.preview.route.length, 3);
   assert.equal(expanded.exportConfig().ok, false);
   assert.ok(expanded.diagnostics.some(d => d.code === 'TEMPLATE_RULE_PLATFORM_UNSUPPORTED'
@@ -101,10 +101,11 @@ test('warns about an unfamiliar field accepted by the target Schema and preserve
   assert.ok(inspected.diagnostics.some(d => d.code === 'TEMPLATE_RULE_PLATFORM_UNKNOWN'
     && d.path === '/dns/rules/0/future_match' && d.severity === 'warning'));
 
-  const compile = (type: 'string' | 'integer') => expandTemplate({
+  const compile = (type: 'string' | 'integer', checkLog = false) => expandTemplate({
     template: source, platform: 'android',
     target: { version: '1.15.0-alpha.1', schema: {
       properties: { dns: { properties: { rules: { items: { properties: { future_match: { type } } } } } } },
+      ...(checkLog && { required: ['log'] }),
     } },
   });
   const result = compile('string').exportConfig();
@@ -118,6 +119,12 @@ test('warns about an unfamiliar field accepted by the target Schema and preserve
   assert.equal(rejected.ok, false);
   assert.ok(rejected.diagnostics.some(d => d.code === 'SCHEMA_INVALID'));
   assert.ok(rejected.diagnostics.every(d => d.code !== 'TEMPLATE_RULE_PLATFORM_UNKNOWN'));
+
+  const unrelatedError = compile('string', true).exportConfig();
+  assert.equal(unrelatedError.ok, false);
+  assert.ok(unrelatedError.diagnostics.some(d => d.code === 'SCHEMA_INVALID' && d.path === '/log'));
+  assert.ok(unrelatedError.diagnostics.some(d => d.code === 'TEMPLATE_RULE_PLATFORM_UNKNOWN'
+    && d.path === '/dns/rules/0/future_match'));
 });
 
 test('retains an incompatible selected preset at its business position until explicitly disabled', () => {
@@ -211,4 +218,33 @@ test('rejects a preset declaration whose specified matcher cannot work on the se
   assert.ok(expansion.diagnostics.some(d => d.code === 'BUSINESS_PRESET_FIELD_UNSUPPORTED'
     && d.platform === 'windows' && d.path === '/businesses/0/route/preset/conditions/package_name'));
   assert.deepEqual(expansion.preview.route[1].conditions, { package_name: 'example.app' });
+});
+
+test('allows Wi-Fi rule fields on a Windows target with native WLAN support', () => {
+  const template = `// @sing-box-version 1.14
+// @template-platforms windows
+{ "route": { "rules": [
+  { "wifi_ssid": "Office", "wifi_bssid": "00:00:5e:00:53:00", "action": "reject" }
+] } }`;
+  assert.ok(inspectTemplate(template).ok);
+  const result = expandTemplate({ template, target, platform: 'windows' }).exportConfig();
+  assert.ok(result.ok, JSON.stringify(result.diagnostics));
+  assert.equal(JSON.parse(result.value.json).route.rules[0].wifi_ssid, 'Office');
+});
+
+test('reports unsupported preset fields instead of silently broadening a valid matcher', () => {
+  const conditions = { process_name: 'browser', unsupported_condition: true };
+  const expansion = expandTemplate({
+    template, platform: 'windows', target,
+    businesses: [{
+      id: 'browser',
+      route: {
+        preset: { name: 'Desktop browser', platforms: ['windows'], conditions },
+        action: { type: 'reject' },
+      },
+    }],
+  });
+  assert.equal(expansion.exportConfig().ok, false);
+  assert.ok(expansion.diagnostics.some(d => d.code === 'BUSINESS_PRESET_CONDITION_INVALID'
+    && d.path === '/businesses/0/route/preset/conditions/unsupported_condition'));
 });

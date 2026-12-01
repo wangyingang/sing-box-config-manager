@@ -8,7 +8,7 @@ import { expandBusinessRules, type TemplateBusiness, type TemplateBusinessRuleSo
 import { templatePlatformDiagnostics } from './template-platforms.js';
 import { readTemplate } from './template-inspection.js';
 import { expandOutbounds, type TemplateOutboundInputs, type TemplateOutboundPreview } from './template-outbounds.js';
-import { pointer, type TemplateLocation } from './template-jsonc.js';
+import { nativeRuleOption, pointer, type TemplateLocation } from './template-jsonc.js';
 import type { Diagnostic, Json, Obj } from './types.js';
 
 export interface TemplateExpansionInput extends TemplateOutboundInputs {
@@ -90,26 +90,15 @@ function isIPv4Network24(subnet: string): boolean {
     && ipaddr.IPv4.isValidFourPartDecimal(subnet.slice(0, -3));
 }
 
-function dnsRuleOption(rule: Node, name: string): Node | undefined {
-  if (rule.type !== 'object') return;
-  // The native JSON decoder also accepts case variants when the caller's Schema allows them.
-  let value: Node | undefined;
-  for (const property of rule.children ?? []) {
-    const [key, field] = property.children ?? [];
-    if (key?.value.toLowerCase() === name) value = field;
-  }
-  return value;
-}
-
 function dnsResponseReferences(rule: Node, response: string | true): Node[] {
-  const action = dnsRuleOption(rule, 'action');
-  if (dnsRuleOption(rule, 'type')?.value === 'logical') {
-    const children = dnsRuleOption(rule, 'rules')?.children ?? [];
+  const action = nativeRuleOption(rule, 'action');
+  if (nativeRuleOption(rule, 'type')?.value === 'logical') {
+    const children = nativeRuleOption(rule, 'rules')?.children ?? [];
     const references = children.flatMap(child => dnsResponseReferences(child, response));
     if (response === true && action?.value === 'respond') references.push(action);
     return references;
   }
-  const match = dnsRuleOption(rule, 'match_response');
+  const match = nativeRuleOption(rule, 'match_response');
   if (match?.value === response) return [match];
   if (response === true && action?.value === 'respond' && !(match?.type === 'string' && match.value)) return [action];
   return [];
@@ -147,7 +136,7 @@ function previewRule(rule: Obj, section: 'dns' | 'route', location: TemplateLoca
 
 function locateSchemaError(
   path: string, root: Node, preview: Record<'dns' | 'route', TemplateRulePreview[]>,
-): { node?: Node; source?: TemplateBusinessRuleSource } {
+): { node?: Node; source?: TemplateBusinessRuleSource; templatePath?: string } {
   const rulePath = /^\/(dns|route)\/rules\/(\d+)(?=\/|$)/.exec(path);
   const source = rulePath && preview[rulePath[1] === 'dns' ? 'dns' : 'route'][Number(rulePath[2])]?.source;
   if (source && source.kind === 'business') return { source };
@@ -155,7 +144,7 @@ function locateSchemaError(
     ? source.location.path + path.slice(rulePath[0].length) : path;
   const resource = /^\/(?:outbounds|dns\/servers)\/\d+(?=\/|$)/.exec(templatePath);
   if (resource && !nodeAtPointer(root, resource[0])) return {};
-  return { node: nodeAtPointer(root, templatePath, true) };
+  return { node: nodeAtPointer(root, templatePath, true), templatePath };
 }
 
 function nodeAtPointer(root: Node, path: string, nearest = false): Node | undefined {
@@ -231,7 +220,7 @@ export function expandTemplate({
   const businessTargets = { dns: new Set(outbounds.resources.dnsServers.keys()), route: outbounds.businessOutboundTags };
 
   // Only check references that could lose their preceding evaluate due to ECS filtering.
-  const removedTag = removedEvaluate && dnsRuleOption(removedEvaluate, 'tag')?.value;
+  const removedTag = removedEvaluate && nativeRuleOption(removedEvaluate, 'tag')?.value;
   const removedResponse = typeof removedTag === 'string' && removedTag ? removedTag : true;
   let hasReplacementResponse = false;
   for (const section of ['dns', 'route'] as const) {
@@ -265,8 +254,8 @@ export function expandTemplate({
               ...parsed.locate(pointer(getNodePath(reference)), reference.offset), message: '此规则引用的 ECS 二次响应已随查询移除' });
           }
         }
-        hasReplacementResponse = dnsRuleOption(node, 'action')?.value === 'evaluate'
-          && (dnsRuleOption(node, 'tag')?.value || true) === removedResponse;
+        hasReplacementResponse = nativeRuleOption(node, 'action')?.value === 'evaluate'
+          && (nativeRuleOption(node, 'tag')?.value || true) === removedResponse;
       }
       if (ecsSubnet !== undefined && path === ecsRules?.evaluate.path && object(rule)) {
         rule.client_subnet = ecsSubnet;
@@ -295,16 +284,23 @@ export function expandTemplate({
       const validator = compileSchema(target.schema, {
         formatAssertion: 'meta-schema', throwOnInvalidSchema: true, throwOnInvalidRef: true,
       });
-      const { errors } = validator.validate(config);
-      if (!errors.length) diagnostics.push(...platformDiagnostics.filter(diagnostic => diagnostic.severity === 'warning'));
-      for (const issue of errors) {
-        const missingKey = issue.code === 'required-property-error' ? issue.data.key : undefined;
-        const path = issue.data.pointer.replace(/^#/, '') + (typeof missingKey === 'string' ? pointer([missingKey]) : '');
-        const { node, source } = locateSchemaError(path, parsed.root, preview);
+      const invalidTemplatePaths: string[] = [];
+      for (const issue of validator.validate(config).errors) {
+        const property = issue.code === 'required-property-error' || issue.code === 'additional-property-error'
+          ? issue.data.key : undefined;
+        const path = issue.data.pointer.replace(/^#/, '') + (typeof property === 'string' ? pointer([property]) : '');
+        const { node, source, templatePath } = locateSchemaError(path, parsed.root, preview);
+        if (templatePath !== undefined) invalidTemplatePaths.push(templatePath);
         const location = node ? parsed.locate(path, node.offset) : source?.insertion;
         // Library messages can contain input values, including credentials.
         diagnostics.push({ ...location, severity: 'error', code: 'SCHEMA_INVALID', path, ...(source && { business: source }),
           message: `${issue.code}: 不符合目标 Schema 的约束` });
+      }
+      for (const warning of platformDiagnostics) {
+        if (warning.severity === 'warning' && !invalidTemplatePaths.some(path =>
+          warning.path === path || warning.path.startsWith(path + '/') || path.startsWith(warning.path + '/'))) {
+          diagnostics.push(warning);
+        }
       }
     } catch {
       error('TARGET_SCHEMA_INVALID', '/target/schema', '无法使用调用方提供的 Schema 进行离线校验');

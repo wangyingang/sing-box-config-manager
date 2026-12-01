@@ -1,12 +1,13 @@
 import { findNodeAtLocation, getNodePath, type Node } from 'jsonc-parser';
 import type { TemplateInspection } from './template-inspection.js';
-import { pointer, type TemplateDiagnostic, type TemplateLocation } from './template-jsonc.js';
+import { nativeRuleOption, pointer, type TemplateDiagnostic, type TemplateLocation } from './template-jsonc.js';
 import { TARGET_PLATFORMS, type TargetPlatform } from './target-platform.js';
 
 const desktopProcess = ['windows', 'macos-standalone'] as const;
 const android = ['android'] as const;
 const appleClients = ['macos-standalone', 'macos-appstore', 'ios'] as const;
 const graphicalClients = [...appleClients, ...android] as const;
+const wifiPlatforms = ['windows', 'ios', 'android'] as const;
 const desktopInterfaces = ['windows', 'macos-standalone', 'macos-appstore'] as const;
 
 // Native DNS/Route rule documentation and the Apple/Android client feature tables.
@@ -18,7 +19,7 @@ const fieldPlatforms = new Map<string, readonly TargetPlatform[]>([
   ['network_is_constrained', appleClients], ['network_interface_address', graphicalClients],
   ['interface_address', desktopInterfaces], ['default_interface_address', desktopInterfaces],
   ['source_mac_address', ['macos-standalone', 'android']], ['source_hostname', ['macos-standalone', 'android']],
-  ['wifi_ssid', ['ios', 'android']], ['wifi_bssid', ['ios', 'android']],
+  ['wifi_ssid', wifiPlatforms], ['wifi_bssid', wifiPlatforms],
 ]);
 
 // Fields whose use does not impose a known platform constraint at the rule level.
@@ -55,7 +56,8 @@ export function templatePlatformDiagnostics(
 
   function checkFields(rule: Node, active: readonly TargetPlatform[]) {
     if (rule.type !== 'object') return;
-    const logical = findNodeAtLocation(rule, ['type'])?.value === 'logical';
+    const nestedRules = nativeRuleOption(rule, 'type')?.value === 'logical'
+      ? nativeRuleOption(rule, 'rules') : undefined;
     for (const property of rule.children ?? []) {
       const [key, value] = property.children ?? [];
       if (!key || !value) continue;
@@ -74,7 +76,7 @@ export function templatePlatformDiagnostics(
           ...(active.length === 1 && { platform: active[0] }),
           message: `模板规则的字段 ${field} 在以下平台的适用性未知：${active.join('、')}` });
       }
-      if (logical && option === 'rules' && value.type === 'array') {
+      if (value === nestedRules && value.type === 'array') {
         for (const child of value.children ?? []) checkFields(child, active);
       }
     }

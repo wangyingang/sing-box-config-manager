@@ -62,7 +62,7 @@ const result = expansion.exportConfig();
 - `preview.dns` 和 `preview.route` 按展开顺序提供规则的匹配条件、动作和来源。目标 Schema 中的 sing-box 动作定义也用于识别模板规则的动作参数。一次展开可直接导出。修改输入后重新调用 `expandTemplate`。
 - `settings.logLevel` 有值时只覆盖 `log.level`。省略该值时跟随模板默认值。配置中的设备证书路径保留原样。
 - 校验错误阻止导出。Schema 诊断的 `path` 指向候选 JSON，存在原文对应位置时同时提供行列。
-- `inspectTemplate` 检查每个适用平台会保留的模板规则，定位不兼容字段和平台。适用性未知的字段会收到提示。`expandTemplate` 检查当前平台保留的规则。目标 Schema 校验通过时，适用性未知的字段原样保留并提示。目标平台超出 `@template-platforms` 时仍可预览，导出会报告错误。
+- `inspectTemplate` 检查每个适用平台会保留的模板规则，定位不兼容字段和平台。适用性未知的字段会收到提示。`expandTemplate` 检查当前平台保留的规则。目标 Schema 接受但适用性未知的字段原样保留并提示。目标平台超出 `@template-platforms` 时仍可预览，导出会报告错误。
 
 ### 加入出站和填写必选出口
 

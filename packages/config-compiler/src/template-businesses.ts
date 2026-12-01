@@ -1,5 +1,6 @@
 import ipaddr from 'ipaddr.js';
 import { RE2JS } from 're2js';
+import { object } from './json.js';
 import { isTargetPlatform, type TargetPlatform } from './target-platform.js';
 import { ruleFieldPlatforms } from './template-platforms.js';
 import type { TemplateRuleInsertion } from './template-inspection.js';
@@ -12,6 +13,7 @@ export interface TemplateBusinessDomain {
 }
 
 const presetFields = ['process_name', 'process_path', 'process_path_regex', 'package_name', 'package_name_regex'] as const;
+const allowedPresetFields = new Set<string>(presetFields);
 
 export interface TemplatePlatformPreset {
   name: string;
@@ -108,11 +110,18 @@ function presetConditions(
   }
 
   const conditions: Obj = {};
-  for (const field of presetFields) {
-    const value = preset.conditions[field];
+  if (!object(preset.conditions)) {
+    error('BUSINESS_PRESET_CONDITIONS_REQUIRED', '需要至少一个应用匹配条件', ['conditions']);
+    return conditions;
+  }
+  for (const [field, value] of Object.entries(preset.conditions)) {
+    if (!allowedPresetFields.has(field)) {
+      error('BUSINESS_PRESET_CONDITION_INVALID', `的字段 ${field} 不是支持的应用匹配条件`, ['conditions', field]);
+      continue;
+    }
     if (value === undefined) continue;
     const values = typeof value === 'string' ? [value] : value;
-    if (!Array.isArray(values) || !values.length || values.some(item => typeof item !== 'string' || !item.trim())) {
+    if (!Array.isArray(values) || !values.length || !values.every((item): item is string => typeof item === 'string' && Boolean(item.trim()))) {
       error('BUSINESS_PRESET_CONDITION_INVALID', `的 ${field} 需要非空字符串`, ['conditions', field]);
       continue;
     }
