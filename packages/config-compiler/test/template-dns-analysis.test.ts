@@ -89,6 +89,17 @@ test('attributes full coverage across earlier exact-domain rules without a contr
   assert.ok([...report.branches()].every(({ outcome }) => outcome.kind !== 'route'));
 });
 
+test('rules out a guarded DNS route for the same domain list an earlier rule rejects', () => {
+  const template = dnsCoverageTemplate.replace('{ "domain": "ok.example", "action": "reject" }',
+    `{ "domain": ["ok.example", "other.example"], "action": "reject" },
+      { "domain": ["ok.example", "other.example"], "query_type": "A", "action": "route", "server": "dns-business" }`);
+  const expansion = expandTemplate({ ...ecsInput, template });
+  assert.ok(expansion.exportConfig().ok, JSON.stringify(expansion.diagnostics));
+  const report = expansion.analyzeDns();
+  assert.equal(report.status, 'analyzed');
+  assert.deepEqual([...report.branches()].map(({ outcome }) => outcome.kind), ['reject', 'default']);
+});
+
 test('includes an unguarded respond in coverage even when its saved answer may be absent', () => {
   const template = dnsCoverageTemplate.replace('{ "domain": "ok.example", "action": "reject" }',
     `{ "action": "evaluate", "server": "dns-default" },

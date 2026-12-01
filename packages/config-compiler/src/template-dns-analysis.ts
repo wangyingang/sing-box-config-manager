@@ -63,8 +63,8 @@ type Responses = ReadonlyMap<string | null, TemplateDnsQuery>;
 // Each alternative is a conjunction of factors. The predicate matches if any alternative matches.
 type Alternatives = readonly (readonly string[])[];
 type Trace = { previous?: Trace } & (
-  | { step: Extract<TemplateDnsStep, { kind: 'match' }>; alternatives: Alternatives }
-  | { step: Extract<TemplateDnsStep, { kind: 'evaluate' }>; alternatives?: never }
+  | { step: Extract<TemplateDnsStep, { kind: 'match' }>; alternatives: Alternatives; exactDomains?: readonly string[] }
+  | { step: Extract<TemplateDnsStep, { kind: 'evaluate' }>; alternatives?: never; exactDomains?: never }
 );
 type Walk = { rule: number; responses: Responses; trace?: Trace };
 
@@ -141,17 +141,12 @@ function predicateAlternatives(
   if (predicate.kind === 'logical' && predicate.mode === 'or' && !predicate.invert) {
     return predicate.rules.flatMap(child => predicateAlternatives(child, rule, conflicts));
   }
-  if (predicate.kind === 'native' && !predicate.response && !predicate.unresolvedRuleSets) {
-    const domains = domainMatch(predicate.conditions);
-    if (domains && domains !== true) {
-      return domains.map(domain => predicateFactors({ ...predicate, conditions: { domain } }, rule, conflicts));
-    }
-  }
   return [predicateFactors(predicate, rule, conflicts)];
 }
 
-function knownMatch(alternatives: Alternatives, trace?: Trace): boolean | undefined {
+function knownMatch(alternatives: Alternatives, exactDomains: readonly string[] | undefined, trace?: Trace): boolean | undefined {
   const implies = (a: readonly string[], b: readonly string[]) => b.every(factor => a.includes(factor));
+  const remainingDomains = exactDomains && new Set(exactDomains);
   let possible = alternatives;
   for (let prior = trace; prior; prior = prior.previous) {
     const previous = prior.alternatives;
@@ -162,6 +157,11 @@ function knownMatch(alternatives: Alternatives, trace?: Trace): boolean | undefi
       // Missing an OR means every alternative missed, including the independently known ones.
       possible = possible.filter(a => !previous.some(b => implies(a, b)));
       if (!possible.length) return false;
+      // Keep domain lists intact in the factors so guarded rules can still use the same predicate.
+      if (remainingDomains && prior.exactDomains) {
+        for (const domain of prior.exactDomains) remainingDomains.delete(domain);
+        if (!remainingDomains.size) return false;
+      }
     }
   }
 }
@@ -298,14 +298,15 @@ function* walkDnsRules(
         : { kind: 'logical', mode: 'or', invert: false, rules: [predicate, unresolved] };
     }
     const alternatives = typeof predicate === 'boolean' ? undefined : predicateAlternatives(predicate, rule, conflicts);
-    const matches = alternatives ? knownMatch(alternatives, trace) : predicate;
+    const exactDomains = entry.missingPublicRuleSet ? undefined : entry.exactDomains;
+    const matches = alternatives ? knownMatch(alternatives, exactDomains, trace) : predicate;
     if (matches === false) {
       pending.push({ ...next, trace });
       continue;
     }
     if (matches === undefined && alternatives && typeof predicate !== 'boolean') {
       pending.push({ ...next, trace: {
-        previous: trace, alternatives, step: { kind: 'match', rule, predicate, matched: false },
+        previous: trace, alternatives, exactDomains, step: { kind: 'match', rule, predicate, matched: false },
       } });
       trace = { previous: trace, alternatives, step: { kind: 'match', rule, predicate, matched: true } };
     }
