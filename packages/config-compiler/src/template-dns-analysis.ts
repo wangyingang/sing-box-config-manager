@@ -2,7 +2,7 @@ import { canonical, object, objects, strings } from './json.js';
 import type { TemplateBusinessRuleSource } from './template-businesses.js';
 import type { TemplateExpansionDiagnostic, TemplateRulePreview } from './template-expansion.js';
 import {
-  referencedRuleSetTags, ruleSetReferenceDiagnostics, ruleSetSchemaErrors, type RuleSetConflicts,
+  referencedRuleSetTags, ruleSetConflictDiagnostics, ruleSetSchemaErrors, type RuleSetConflicts,
 } from './template-rule-sets.js';
 import type { Json, Obj } from './types.js';
 
@@ -299,8 +299,8 @@ export function analyzeTemplateDns(
   const entries = rules.map((rule, index): DnsRule => {
     const { race, speculative } = rule.action;
     const tags = conflicts.size || invalidRuleSets.size ? referencedRuleSetTags(rule.conditions, 'dns') : [];
-    const errors = [...ruleErrors(rule, index, diagnostics),
-      ...ruleSetReferenceDiagnostics(rule.source, tags, conflicts, invalidRuleSets)];
+    const errors = [...ruleErrors(rule, index, diagnostics), ...ruleSetConflictDiagnostics(rule.source, tags, conflicts),
+      ...new Set(tags.flatMap(tag => invalidRuleSets.get(tag) ?? []))];
     const missingPublicRuleSet = errors.some(error => error.code === 'PUBLIC_RULE_SET_UNKNOWN');
     const simpleMatch = coverageMatch(rule.conditions);
     return { ...rule, errors, missingPublicRuleSet,

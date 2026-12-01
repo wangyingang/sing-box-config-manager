@@ -123,9 +123,9 @@ export function ruleSetSchemaErrors(declarations: Json | undefined, diagnostics:
   return errors;
 }
 
-export function ruleSetReferenceDiagnostics(
+export function ruleSetConflictDiagnostics(
   source: TemplateRulePreview['source'], tags: readonly string[], conflicts: RuleSetConflicts,
-  schemaErrors: ReadonlyMap<string, readonly TemplateExpansionDiagnostic[]>, businessPath?: string,
+  businessPath?: string,
 ): TemplateExpansionDiagnostic[] {
   const diagnostics: TemplateExpansionDiagnostic[] = [];
   for (const tag of tags) {
@@ -135,8 +135,7 @@ export function ruleSetReferenceDiagnostics(
         : { ...conflict, ...source.location });
     }
   }
-  if (!schemaErrors.size) return diagnostics;
-  return [...diagnostics, ...new Set(tags.flatMap(tag => schemaErrors.get(tag) ?? []))];
+  return diagnostics;
 }
 
 function templateDeclarations(config: Obj): Json[] {

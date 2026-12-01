@@ -2,7 +2,7 @@ import type { TemplateBusinessRuleSource } from './template-businesses.js';
 import type { TemplateExpansionDiagnostic, TemplateRulePreview } from './template-expansion.js';
 import { anyRouteMatch, implies, knownOverlap, routeMatch, type RouteMatch } from './template-route-match.js';
 import {
-  referencedRuleSetTags, ruleSetReferenceDiagnostics, ruleSetSchemaErrors, type RuleSetConflicts,
+  referencedRuleSetTags, ruleSetConflictDiagnostics, ruleSetSchemaErrors, type RuleSetConflicts,
 } from './template-rule-sets.js';
 import type { Json } from './types.js';
 
@@ -95,7 +95,8 @@ export function analyzeTemplateRoute(
     const { source } = rule;
     const businessPath = source.kind === 'business' ? `${source.path}/publicRuleSets` : undefined;
     const errors = [...ruleErrors(rule, index, diagnostics),
-      ...ruleSetReferenceDiagnostics(source, tags, ruleSets.conflicts, invalidRuleSets, businessPath)];
+      ...ruleSetConflictDiagnostics(source, tags, ruleSets.conflicts, businessPath),
+      ...new Set(tags.flatMap(tag => invalidRuleSets.get(tag) ?? []))];
     const action = rule.action.action ?? null;
     let outcome: TemplateRouteOutcome;
     if (errors.length) outcome = { kind: 'invalid-rule', diagnostics: errors };
