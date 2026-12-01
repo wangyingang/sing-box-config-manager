@@ -59,6 +59,7 @@ type DnsRule = TemplateRulePreview & {
   option?: 'race' | 'speculative';
 };
 type CoverageMatch = true | { field: 'domain' | 'domain_suffix' | 'rule_set'; values: readonly string[] };
+type CoverageBlocker = { coveringRule: number | undefined };
 type Responses = ReadonlyMap<string | null, TemplateDnsQuery>;
 // Each alternative is a conjunction of factors. The predicate matches if any alternative matches.
 type Alternatives = readonly (readonly string[])[];
@@ -198,8 +199,25 @@ function ruleSetSchemaErrors(declarations: Json | undefined, diagnostics: readon
 
 function coverageMatch(conditions: Obj): CoverageMatch | undefined {
   const { type, invert, match_response: matchResponse, ...other } = conditions;
-  if ((type !== undefined && type !== '' && type !== 'default') || (invert !== undefined && invert !== false)
-    || (matchResponse !== undefined && matchResponse !== false)) return;
+  if ((invert !== undefined && invert !== false) || (matchResponse !== undefined && matchResponse !== false)) return;
+  if (type === 'logical') {
+    const { mode, rules } = other;
+    if ((mode !== 'and' && mode !== 'or') || !Array.isArray(rules) || !rules.every(object)) return;
+    const matches = rules.map(coverageMatch);
+    if (mode === 'or' && matches.includes(true)) return true;
+    if (matches.includes(undefined)) return;
+    const conditional = matches.filter(match => match !== true && match !== undefined);
+    const [first] = conditional;
+    if (!first) return mode === 'and' ? true : undefined;
+    if (conditional.length === 1) return first;
+    if (conditional.some(match => match.field !== 'domain')) return;
+    const values = mode === 'and'
+      ? first.values.filter(value => conditional.every(match => match.values.includes(value)))
+      : [...new Set(conditional.flatMap(match => match.values))];
+    if (values.length) return { field: 'domain', values };
+    return;
+  }
+  if (type !== undefined && type !== '' && type !== 'default') return;
   const fields = Object.entries(other).filter(isEnabledCondition);
   if (!fields.length) return true;
   if (fields.length !== 1) return;
@@ -221,22 +239,23 @@ function coverageKeys(match: Exclude<CoverageMatch, true>): string[] {
 
 function describeCoverage(rules: readonly DnsRule[], servers: readonly Obj[]): TemplateDnsCoverage[] {
   const coverage: TemplateDnsCoverage[] = [];
-  const blocked = new Map<string, number>();
+  const blocked = new Map<string, CoverageBlocker>();
   const noResponses: Responses = new Map();
-  let unconditionalBlocker: number | undefined;
+  let unconditionalBlocker: CoverageBlocker | undefined;
   // FakeIP routes may be skipped for internal resolution.
   const terminalServers = new Set(servers.filter(server => typeof server.type === 'string' && server.type !== 'fakeip')
     .map(server => server.tag));
   for (const [index, rule] of rules.entries()) {
     const { coverageMatch: match, source, errors } = rule;
-    if (errors.length || !match) continue;
+    if (!match || (match === true && rule.missingPublicRuleSet)) continue;
     const keys = match === true ? [] : coverageKeys(match);
     const outcome = finishRule(index, rule, noResponses);
-    if (source.kind === 'business' && keys.length) {
-      const blockers = keys.map(key => blocked.get(key) ?? unconditionalBlocker);
-      const by = [...new Set(blockers.flatMap(rule => rule === undefined ? [] : [rule]))].sort((a, b) => a - b);
+    const invalid = errors.length > 0;
+    if (!invalid && source.kind === 'business' && keys.length) {
+      const coveringRuleIndexes = keys.map(key => (blocked.get(key) ?? unconditionalBlocker)?.coveringRule);
+      const by = [...new Set(coveringRuleIndexes.flatMap(rule => rule === undefined ? [] : [rule]))].sort((a, b) => a - b);
       if (by.length) {
-        const kind = blockers.includes(undefined) ? 'partial' : 'full';
+        const kind = coveringRuleIndexes.includes(undefined) ? 'partial' : 'full';
         const server = outcome.kind === 'route' ? outcome.server : null;
         const business = `业务 ${JSON.stringify(source.id)} 的 DNS 匹配条件`;
         const message = kind === 'full'
@@ -245,12 +264,14 @@ function describeCoverage(rules: readonly DnsRule[], servers: readonly Obj[]): T
         coverage.push({ kind, business: source, by, server, message });
       }
     }
+    // A matching invalid rule stops the branch without providing a coverage source.
     // An unguarded respond ends the query whether or not there is a saved response.
-    const terminal = outcome.kind === 'reject' || outcome.kind === 'predefined' || outcome.kind === 'missing-response'
+    const terminal = invalid || outcome.kind === 'reject' || outcome.kind === 'predefined' || outcome.kind === 'missing-response'
       || (outcome.kind === 'route' && terminalServers.has(outcome.server));
     if (terminal && unconditionalBlocker === undefined) {
-      if (match === true) unconditionalBlocker = index;
-      for (const key of keys) if (!blocked.has(key)) blocked.set(key, index);
+      const blocker: CoverageBlocker = { coveringRule: invalid ? undefined : index };
+      if (match === true) unconditionalBlocker = blocker;
+      for (const key of keys) if (!blocked.has(key)) blocked.set(key, blocker);
     }
   }
   return coverage;
