@@ -210,14 +210,44 @@ test('points to invalid IP conditions and cannot turn blank input into a catch-a
   const draft = expandTemplate({ ...input, businesses: [{
     id: 'draft',
     dns: { domains: [{ value: ' ' }], action: { type: 'reject' } },
-    route: { destinationIPs: ['192.0.2.0/33', 'fe80::1%en0', '', '192.0.2.4'], action: { type: 'reject' } },
+    route: {
+      destinationIPs: ['192.0.2.0/33', 'fe80::1%en0', '::ffff:192.000.2.1', '', '::ffff:192.0.2.4'],
+      action: { type: 'reject' },
+    },
   }] });
   assert.equal(draft.exportConfig().ok, false);
   assert.deepEqual(draft.diagnostics.map(d => [d.code, d.path]), [
     ['BUSINESS_CONDITIONS_REQUIRED', '/businesses/0/dns'],
     ['BUSINESS_DESTINATION_IP_INVALID', '/businesses/0/route/destinationIPs/0'],
     ['BUSINESS_DESTINATION_IP_INVALID', '/businesses/0/route/destinationIPs/1'],
+    ['BUSINESS_DESTINATION_IP_INVALID', '/businesses/0/route/destinationIPs/2'],
   ]);
+});
+
+test('diagnoses malformed or unsupported regex using the native RE2 syntax', () => {
+  const business = {
+    ...github,
+    dns: { ...github.dns, domains: [{ match: 'domain_regex', value: '[' }] },
+    route: { ...github.route, domains: [{ match: 'domain_regex', value: '(?=github)github' }] },
+  } as const;
+  const draft = expandTemplate({ ...input, businesses: [business] });
+  assert.equal(draft.exportConfig().ok, false);
+  assert.equal(draft.preview.dns[1].source.kind, 'business');
+  assert.equal(draft.preview.route[2].source.kind, 'business');
+  assert.deepEqual(draft.diagnostics.map(d => [d.code, d.path, d.business?.id]), [
+    ['BUSINESS_DOMAIN_REGEX_INVALID', '/businesses/0/dns/domains/0/value', 'github'],
+    ['BUSINESS_DOMAIN_REGEX_INVALID', '/businesses/0/route/domains/0/value', 'github'],
+  ]);
+  const pattern = '(?i)^github\\.com$';
+  const fixed = expandTemplate({ ...input, businesses: [{
+    ...business,
+    dns: { ...business.dns, domains: [{ match: 'domain_regex', value: pattern }] },
+    route: { ...business.route, domains: [{ match: 'domain_regex', value: pattern }] },
+  }] }).exportConfig();
+  assert.ok(fixed.ok, JSON.stringify(fixed.diagnostics));
+  const config = JSON.parse(fixed.value.json);
+  assert.deepEqual(config.dns.rules[1].domain_regex, [pattern]);
+  assert.deepEqual(config.route.rules[2].domain_regex, [pattern]);
 });
 
 test('maps target Schema errors to the inserted business or original fixed rule', () => {

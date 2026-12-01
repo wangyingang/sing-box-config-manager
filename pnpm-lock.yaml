@@ -25,6 +25,9 @@ importers:
       jsonc-parser:
         specifier: 3.3.1
         version: 3.3.1
+      re2js:
+        specifier: 2.10.0
+        version: 2.10.0
     devDependencies:
       '@types/node':
         specifier: 26.6.6
@@ -405,6 +408,10 @@ packages:
     resolution: {integrity: sha512-vYt7UD1U9Wg6138shLtLOvdAu+8DsC/ilFtEVHcH+wydcSpNE20AfSOduf6MkRFahL5FY7X1oU7nKVZFtfq8Fg==}
     engines: {node: '>=6'}
 
+  re2js@2.10.0:
+    resolution: {integrity: sha512-/P6FNnLbHjXJMRF1dPoZoVTyHvFcuVhbDpzml9DPMlbeErYlZ18GueAaG9GhYhAm/9AN7i7Y6crmDrLX0DeJ4Q==}
+    engines: {node: '>=20.0.0'}
+
   require-from-string@2.0.2:
     resolution: {integrity: sha512-Xf0nWe6RseziFMu+Ap9biiUbmplq6S9/p+7w7YXP/JBHhrUDDUhwa+vANyubuqfZWTveU//DYVGsDG7RKL/vEw==}
     engines: {node: '>=0.10.0'}
@@ -650,6 +657,8 @@ snapshots:
   jsonc-parser@3.3.1: {}
 
   punycode@2.3.1: {}
+
+  re2js@2.10.0: {}
 
   require-from-string@2.0.2: {}
 

@@ -2,7 +2,7 @@ import { compileSchema } from 'json-schema-library';
 import { findNodeAtLocation, getNodeValue, type Node } from 'jsonc-parser';
 import { object } from './json.js';
 import { isTargetPlatform, type TargetPlatform } from './target-platform.js';
-import { dnsServerTags, expandBusinessRules, type TemplateBusiness, type TemplateBusinessRuleSource } from './template-businesses.js';
+import { expandBusinessRules, type TemplateBusiness, type TemplateBusinessRuleSource } from './template-businesses.js';
 import { readTemplate } from './template-inspection.js';
 import { expandOutbounds, type TemplateOutboundInputs, type TemplateOutboundPreview } from './template-outbounds.js';
 import { pointer, type TemplateLocation } from './template-jsonc.js';
@@ -148,7 +148,7 @@ export function expandTemplate({
     error('TEMPLATE_PLATFORM_UNSUPPORTED', '/platform', `模板不适用于目标平台 ${platform}`);
   }
   const config = getNodeValue(parsed.root) as Obj;
-  const { preview: outboundPreview, businessOutboundTags } = expandOutbounds(config, parsed.value, platform, outboundInputs, diagnostic => {
+  const { preview: outboundPreview, businessTargets } = expandOutbounds(config, parsed.value, platform, outboundInputs, diagnostic => {
     const node = nodeAtPointer(parsed.root, diagnostic.path)
       ?? nodeAtPointer(parsed.root, diagnostic.path.slice(0, diagnostic.path.lastIndexOf('/')));
     diagnostics.push({ ...diagnostic, ...(node && node !== parsed.root && parsed.locate(diagnostic.path, node.offset)) });
@@ -163,8 +163,7 @@ export function expandTemplate({
     const options = config[section];
     const nodes = findNodeAtLocation(parsed.root, [section, 'rules'])?.children;
     const insertion = section === 'dns' ? parsed.value.dnsRules : parsed.value.routeRules;
-    const targets = section === 'dns' ? dnsServerTags(config) : businessOutboundTags;
-    const businessRules = expandBusinessRules(section, businesses, insertion, targets, diagnostic => {
+    const businessRules = expandBusinessRules(section, businesses, insertion, businessTargets[section], diagnostic => {
       const location = diagnostic.business.insertion;
       diagnostics.push({ ...location, ...diagnostic });
     });

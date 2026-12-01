@@ -105,7 +105,7 @@ const businesses: TemplateBusiness[] = [{
 }];
 ```
 
-- 每项业务提供一个 `route`，可选填 `dns`。将 `enabled` 设为 `false` 会跳过整项业务。两侧分别填写至少一个匹配条件，任一条件命中即可执行该侧动作。域名的 `match` 支持 `domain`、`domain_suffix`（默认）和 `domain_regex`。Route 的 `destinationIPs` 接受 IPv4、IPv6 和 CIDR。
+- 每项业务提供一个 `route`，可选填 `dns`。将 `enabled` 设为 `false` 会跳过整项业务。两侧分别填写至少一个匹配条件。评估到达该业务规则时，任一条件命中即可应用该侧动作。域名的 `match` 支持 `domain`、`domain_suffix`（默认）和使用 RE2 语法的 `domain_regex`。Route 的 `destinationIPs` 接受 IPv4、IPv6 和 CIDR。
 - Route 的 `outbound` 选择实际节点、代理组或模板直连出站的 tag。DNS 的 `server` 选择实际 DNS 服务器的 tag。两侧都可用 `{ type: 'reject' }`。
 - 业务规则的 `source` 提供 `id`、输入 `path` 和存在时的模板标记位置 `insertion`。错误诊断通过 `business` 提供同一来源。没有插入标记时，对应业务显示在该侧固定规则之后并阻止导出。其余错误业务保留在标记处，修正输入后可重新展开并直接导出。
 

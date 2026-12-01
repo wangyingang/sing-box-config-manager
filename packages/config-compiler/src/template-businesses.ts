@@ -1,5 +1,5 @@
 import ipaddr from 'ipaddr.js';
-import { object } from './json.js';
+import { RE2JS } from 're2js';
 import type { TemplateRuleInsertion } from './template-inspection.js';
 import { pointer, type TemplateLocation } from './template-jsonc.js';
 import type { Diagnostic, Obj } from './types.js';
@@ -36,22 +36,16 @@ type RuleSection = 'dns' | 'route';
 type BusinessRule = { conditions: Obj; action: Obj; source: TemplateBusinessRuleSource };
 type BusinessDiagnostic = Diagnostic & { business: TemplateBusinessRuleSource };
 
-export function dnsServerTags(config: Obj): ReadonlySet<string> {
-  const tags = new Set<string>();
-  const servers = object(config.dns) ? config.dns.servers : undefined;
-  if (Array.isArray(servers)) {
-    servers.forEach((server, index) => {
-      if (object(server)) tags.add(typeof server.tag === 'string' && server.tag ? server.tag : String(index));
-    });
-  }
-  return tags;
-}
-
 function isDestinationIP(value: string): boolean {
   if (value.trim() !== value) return false;
   const [address, prefix, extra] = value.split('/');
   const ipv6 = address.includes(':');
-  if (ipv6 ? address.includes('%') || !ipaddr.IPv6.isValid(address) : !ipaddr.IPv4.isValidFourPartDecimal(address)) return false;
+  if (ipv6 && (address.includes('%') || !ipaddr.IPv6.isValid(address))) return false;
+  // Go's netip also requires strict decimal octets in an embedded IPv4 address.
+  if (!ipv6 || address.includes('.')) {
+    const ipv4 = address.slice(address.lastIndexOf(':') + 1);
+    if (!ipaddr.IPv4.isValidFourPartDecimal(ipv4)) return false;
+  }
   return prefix === undefined || (extra === undefined && /^(0|[1-9]\d*)$/.test(prefix) && Number(prefix) <= (ipv6 ? 128 : 32));
 }
 
@@ -60,8 +54,15 @@ function businessConditions(
   report: (code: string, message: string, ...field: (string | number)[]) => void,
 ): Obj {
   const fields: Partial<Record<NonNullable<TemplateBusinessDomain['match']>, string[]>> = {};
-  for (const { value, match = 'domain_suffix' } of domains) {
+  for (const [index, { value, match = 'domain_suffix' }] of domains.entries()) {
     if (!value.trim()) continue;
+    if (match === 'domain_regex') {
+      try {
+        RE2JS.compile(value);
+      } catch {
+        report('BUSINESS_DOMAIN_REGEX_INVALID', '含有无效的 RE2 域名正则', 'domains', index, 'value');
+      }
+    }
     (fields[match] ??= []).push(value);
   }
   const ips: string[] = [];
