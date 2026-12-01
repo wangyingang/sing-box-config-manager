@@ -78,6 +78,167 @@ test('businesses share the template tag and the original download settings for o
   ]);
 });
 
+function fixedAliases({ secondTag = 'github-second', secondUrl = github.url, secondInterval = '3h' }: {
+  secondTag?: string; secondUrl?: string; secondInterval?: string;
+} = {}) {
+  return `// @sing-box-version 1.14
+{
+  "outbounds": [{ "type": "direct", "tag": "direct" }],
+  "http_clients": [{ "tag": "downloads" }],
+  "route": {
+    "rules": [
+      { "rule_set": "github-first", "action": "route", "outbound": "direct" },
+      { "rule_set": ["${secondTag}"], "action": "reject" }
+    ],
+    "rule_set": [
+      { "type": "remote", "tag": "github-first", "format": "binary", "url": "${github.url}",
+        "http_client": "downloads", "update_interval": "3h" },
+      { "type": "remote", "tag": "${secondTag}", "format": "binary", "url": "${secondUrl}",
+        "http_client": "downloads", "update_interval": "${secondInterval}" }
+    ]
+  }
+}`;
+}
+
+test('fixed Route rules share one template tag for identical remote declarations', () => {
+  const input = { template: fixedAliases(), platform, target };
+  const result = expandTemplate(input).exportConfig();
+  assert.ok(result.ok, JSON.stringify(result.diagnostics));
+  const { route } = JSON.parse(result.value.json);
+  assert.equal(route.rule_set.length, 1);
+  const [{ tag }] = route.rule_set;
+  assert.ok(['github-first', 'github-second'].includes(tag));
+  assert.deepEqual(route.rule_set, [
+    { type: 'remote', tag, format: 'binary', url: github.url, http_client: 'downloads', update_interval: '3h' },
+  ]);
+  assert.deepEqual(route.rules, [
+    { rule_set: tag, action: 'route', outbound: 'direct' },
+    { rule_set: [tag], action: 'reject' },
+  ]);
+
+  const repeated = expandTemplate(input).exportConfig();
+  assert.ok(repeated.ok, JSON.stringify(repeated.diagnostics));
+  assert.equal(repeated.value.json, result.value.json);
+});
+
+test('merges identical downloads when both declarations apply to the current platform', () => {
+  const template = fixedAliases().replace('      { "type": "remote", "tag": "github-second"', `      // @platforms macos-standalone
+      { "type": "remote", "tag": "github-second"`);
+  const { route } = exported({ template, platform, target });
+  assert.equal(route.rule_set.length, 1);
+  const [{ tag }] = route.rule_set;
+  assert.equal(route.rules[0].rule_set, tag);
+  assert.deepEqual(route.rules[1].rule_set, [tag]);
+
+  const otherPlatform = expandTemplate({ template, platform: 'windows', target });
+  assert.ok(otherPlatform.diagnostics.some(d => d.code === 'RULE_SET_PLATFORM_UNSUPPORTED'
+    && d.path === '/route/rules/1/rule_set/0'));
+  assert.equal(otherPlatform.exportConfig().ok, false);
+});
+
+test('merges explicit and inferred binary formats but leaves remote source aliases alone', () => {
+  const url = `${github.url}?snapshot=stable`;
+  const binary = fixedAliases({ secondUrl: url }).replace(github.url, url)
+    .replace('"tag": "github-second", "format": "binary",', '"tag": "github-second",');
+  const { route } = exported({ template: binary, platform, target });
+  assert.equal(route.rule_set.length, 1);
+  const [{ tag }] = route.rule_set;
+  assert.equal(route.rules[0].rule_set, tag);
+  assert.deepEqual(route.rules[1].rule_set, [tag]);
+
+  const source = fixedAliases().replaceAll(github.url, 'https://rules.example/stable/github.json?encoding=srs')
+    .replaceAll('"format": "binary", ', '');
+  assert.equal(exported({ template: source, platform, target }).route.rule_set.length, 2);
+});
+
+test('keeps both aliases when the same URL has different update intervals or effective initial paths', () => {
+  const variants = [
+    fixedAliases({ secondInterval: '6h' }),
+    fixedAliases().replaceAll('"update_interval": "3h"', '"initial_path": "{tag}.srs", "update_interval": "3h"'),
+  ];
+  for (const template of variants) {
+    const { route } = exported({ template, platform, target });
+    assert.deepEqual(route.rule_set.map((set: { tag: string }) => set.tag), ['github-first', 'github-second']);
+    assert.equal(route.rules[0].rule_set, 'github-first');
+    assert.deepEqual(route.rules[1].rule_set, ['github-second']);
+  }
+});
+
+test('rewrites known consumers of a merged alias and leaves unrelated values alone', () => {
+  const template = fixedAliases()
+    .replace('"outbounds":', `"dns": { "rules": [
+    { "rule_set": "github-second", "rule_set_ip_cidr_match_source": true, "action": "reject" }
+  ] },
+  "inbounds": [{ "type": "tun", "route_address_set": ["github-first"], "route_exclude_address_set": "github-second" }],
+  "outbounds":`)
+    .replace('{ "rule_set": ["github-second"], "action": "reject" }', `{
+        "type": "logical", "mode": "or", "rules": [
+          { "rule_set": ["github-first"] }, { "domain": "github-first" }
+        ], "action": "reject"
+      },
+      // @user-route-rules`);
+  const mixedGithub = { ...github, usage: 'mixed' } as const;
+  const expansion = expandTemplate({ template, platform, target,
+    publicRuleSets: [mixedGithub],
+    businesses: [{ id: 'github-business', route: { publicRuleSets: [mixedGithub.id], action: { type: 'reject' } } }],
+  });
+  const result = expansion.exportConfig();
+  assert.ok(result.ok, JSON.stringify(result.diagnostics));
+  const config = JSON.parse(result.value.json);
+  assert.equal(config.route.rule_set.length, 1);
+  const [{ tag }] = config.route.rule_set;
+  assert.equal(config.dns.rules[0].rule_set, tag);
+  assert.deepEqual(config.inbounds[0].route_address_set, [tag]);
+  assert.equal(config.inbounds[0].route_exclude_address_set, tag);
+  assert.deepEqual(config.route.rules[1].rules, [{ rule_set: [tag] }, { domain: 'github-first' }]);
+  assert.deepEqual(config.route.rules[2], { rule_set: [tag], action: 'reject' });
+  assert.deepEqual(expansion.preview.route[2].conditions, { rule_set: [tag] });
+});
+
+test('rewrites case-variant native references without changing their field spellings', () => {
+  const template = fixedAliases().replace('"outbounds":', `"DNS": { "RULES": [{
+    "TYPE": "logical", "mode": "or", "RULES": [
+      { "RULE_SET": "github-first" }, { "RULE_SET": ["github-second"] }
+    ], "action": "reject"
+  }] },
+  "INBOUNDS": [{ "TYPE": "tun", "ROUTE_ADDRESS_SET": "github-second" }],
+  "outbounds":`);
+  const config = exported({ template, platform, target: { ...target, schema: true } });
+  assert.equal(config.route.rule_set.length, 1);
+  const [{ tag }] = config.route.rule_set;
+  const [dnsRule] = config.DNS.RULES;
+  assert.deepEqual(dnsRule.RULES, [{ RULE_SET: tag }, { RULE_SET: [tag] }]);
+  assert.deepEqual(config.INBOUNDS, [{ TYPE: 'tun', ROUTE_ADDRESS_SET: tag }]);
+  assert.equal(config.route.rules[0].rule_set, tag);
+  assert.deepEqual(config.route.rules[1].rule_set, [tag]);
+});
+
+test('leaves differently spelled declaration containers to the target Schema', () => {
+  const template = fixedAliases().replaceAll('"rule_set"', '"RULE_SET"');
+  const config = exported({ template, platform, target: { ...target, schema: true } });
+  assert.deepEqual(config.route.RULE_SET.map((set: { tag: string }) => set.tag), ['github-first', 'github-second']);
+  assert.equal(config.route.rules[0].RULE_SET, 'github-first');
+  assert.deepEqual(config.route.rules[1].RULE_SET, ['github-second']);
+});
+
+test('does not merge aliases with distinct effective initial paths even when the option is uppercase', () => {
+  const template = fixedAliases().replaceAll('"update_interval": "3h"', '"INITIAL_PATH": "{tag}.srs", "update_interval": "3h"');
+  const config = exported({ template, platform, target: { ...target, schema: true } });
+  assert.deepEqual(config.route.rule_set.map((set: { tag: string }) => set.tag), ['github-first', 'github-second']);
+  assert.equal(config.route.rules[0].rule_set, 'github-first');
+  assert.deepEqual(config.route.rules[1].rule_set, ['github-second']);
+});
+
+test('fixed Route rules still report both declaration sources when one tag points to different URLs', () => {
+  const template = fixedAliases({ secondTag: 'github-first', secondUrl: 'https://rules.example/stable/other.srs' });
+  const expansion = expandTemplate({ template, platform, target });
+  const conflict = expansion.diagnostics.find(d => d.code === 'RULE_SET_TAG_CONFLICT');
+  assert.equal(conflict?.path, '/route/rule_set/1/tag');
+  assert.match(conflict.message, /\/route\/rule_set\/0\/tag.*\/route\/rule_set\/1\/tag/);
+  assert.match(conflict.message, /\/route\/rules\/0\/rule_set.*\/route\/rules\/1\/rule_set\/0/);
+  assert.equal(expansion.exportConfig().ok, false);
+});
+
 const ips = { id: 'ips', tag: 'ip-set', url: 'https://rules.example/stable/ips.srs', usage: 'ip' } as const;
 const mixed = { id: 'mixed', tag: 'mix-set', url: 'https://rules.example/stable/mixed.srs', usage: 'mixed' } as const;
 

@@ -200,6 +200,7 @@ const businesses: TemplateBusiness[] = [{
 
 - 模板固定规则按本地 tag 引用 `route.rule_set` 中显式声明的集合。对于从目录选用的同一稳定 SRS 地址，Compiler 复用模板本地 tag 和已有下载设置。模板没有声明时，按首个生效选择的 tag 生成一份远程声明。
 - DNS 请求分流可以组合多个纯域名规则集和自填域名，任一项命中即可采用该业务的 DNS 动作。Route 支持 IP 集和混合集。模板 DNS 规则含 `match_response` 时，也可使用 IP 集匹配响应地址。
+- 模板用不同本地 tag 声明同一稳定 SRS 地址时，如果下载设置相同，且两份声明都适用于当前目标平台，Compiler 会合并它们，保留其中一个原有 tag，并让各规则引用保留下来的声明，不改变规则顺序和动作。
 - Compiler 根据生效规则和 TUN 的 `route_address_set`、`route_exclude_address_set` 引用决定保留的声明。不同声明占用同一 tag 且都被引用时，诊断列出保留两份声明的规则或业务，并阻止导出。
 
 ### 为公共规则集选择下载客户端
