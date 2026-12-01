@@ -13,3 +13,9 @@ export type { EditDecision } from './edit.js';
 export type { RecipeEditInput, NodeRevisionDeletionInput } from './recipe-schema.js';
 export { prepareRecipePublication } from './recipe-publication.js';
 export type { RecipePublicationSource } from './recipe-publication.js';
+export { inspectTemplate } from './template-inspection.js';
+export type {
+  TemplateInlineRuleSet, TemplateInspection, TemplateInspectionResult, TemplateOutboundReference,
+  TemplatePlatformRestriction, TemplateProxyGroup, TemplateRequiredOutbound, TemplateRuleInsertion,
+} from './template-inspection.js';
+export type { TemplateDiagnostic, TemplateLocation } from './template-jsonc.js';

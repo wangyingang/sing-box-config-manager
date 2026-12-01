@@ -8,6 +8,38 @@ Compiler 核心只接收内存对象。调用它的可信应用或脚本负责�
 
 阅读顺序：先看 [从配置选择到完整配置](#从配置选择到完整配置)、[草稿与编译的边界](#草稿与编译的边界)、[配置发布及失败后的状态](#配置发布及失败后的状态)；字段范围见后面的 [Route](#recipe-route-策略) 和 [DNS](#recipe-dns-策略) 章节。Recipe／Template v2 使用 [Rule Subscription v2](#稳定规则订阅recipetemplate-v2)，Recipe／Template v1 使用[固定产物绑定](#固定规则产物)。
 
+## 读取 JSONC 模板开放项
+
+`inspectTemplate(source)` 接收原生 sing-box JSONC 字符串，可以在收集用户节点、出口选择和业务之前调用。
+
+```ts
+import { inspectTemplate } from '@sing-box-config-manager/config-compiler';
+
+const result = inspectTemplate(`// @sing-box-version 1.15
+{
+  "route": {
+    "rules": [
+      // @user-route-rules
+    ],
+    // @require-outbound
+    "final": "default-proxy"
+  }
+}`);
+if (result.ok) {
+  console.log(result.value.versionLine); // "1.15"
+  console.log(result.value.routeRules?.index); // 0
+  console.log(result.value.requiredOutbounds[0].name); // "default-proxy"
+}
+```
+
+- `platforms` 为 `null` 时，模板适用于任意目标平台。平台声明接受以空白或逗号分隔的平台 ID。
+- `proxyGroups` 列出模板的 `selector`、`urltest` 及成员追加权限。`inlineRuleSets` 列出开放填写的内联集合和 `domain` 或 `ip` 用途。
+- `dnsRules` 和 `routeRules` 为 `null` 时，该规则数组未开放业务插入。开放时，`index` 是标记前已有的模板规则数。
+- `requiredOutbounds` 按字段值归并待填项。每处引用有字段位置及适用平台，取文件头和所在 Route 规则适用范围的交集。`null` 表示没有平台限制，空数组表示该引用在声明范围内不会生效。
+- `platformRestrictions` 列出规则和规则集上的平台声明，`ecsRules` 给出成对标记的 DNS 规则位置。
+
+标记采用独占一行的 `//` 注释。位置包含 JSON Pointer 和从 1 开始的行列，重复字段或标记的诊断还包含首次位置 `first`。读取只需要 JSONC 原文，可离线执行。标记位置和语义见[模板作者开放什么](../../docs/architecture/config-compiler-redesign-stage-2.md#模板作者开放什么)。
+
 ## 从配置选择到完整配置
 
 **Base Template（基础模板）** 提供公共资源、平台 DNS 差异和策略预设。**节点修订（NodeRevision）** 保存某个代理服务器的一版连接信息；Recipe 引用该修订，并为它分配出站 tag，即配置内引用该出站的标识；这个引用称为 **Node Binding（节点绑定）**。
