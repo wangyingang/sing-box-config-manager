@@ -1,4 +1,5 @@
 import { findNodeAtLocation, findNodeAtOffset, getNodePath, type JSONPath, type Node } from 'jsonc-parser';
+import { templatePlatformDiagnostics } from './template-platforms.js';
 import { isTargetPlatform, type TargetPlatform } from './target-platform.js';
 import { parseTemplateJsonc, pointer, type TemplateDiagnostic, type TemplateDirective, type TemplateLocation } from './template-jsonc.js';
 
@@ -137,7 +138,9 @@ export function isOutboundReferenceField(
 export function inspectTemplate(source: string): TemplateInspectionResult {
   const result = readTemplate(source);
   if (!result.ok) return result;
-  return { ok: true, value: result.value, diagnostics: result.diagnostics };
+  const diagnostics = templatePlatformDiagnostics(result.root, result.value, result.locate);
+  if (diagnostics.some(diagnostic => diagnostic.severity === 'error')) return { ok: false, diagnostics };
+  return { ok: true, value: result.value, diagnostics };
 }
 
 export function readTemplate(source: string): TemplateInspectionResult &

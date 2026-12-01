@@ -1,4 +1,5 @@
 import { createScanner, getNodePath, parseTree, printParseErrorCode, SyntaxKind, type JSONPath, type Node, type ParseError } from 'jsonc-parser';
+import type { TargetPlatform } from './target-platform.js';
 import type { Diagnostic } from './types.js';
 
 export interface TemplateLocation {
@@ -10,6 +11,7 @@ export interface TemplateLocation {
 }
 
 export interface TemplateDiagnostic extends Diagnostic, TemplateLocation {
+  platform?: TargetPlatform;
   /** Earlier occurrence of a duplicate field or marker. */
   first?: TemplateLocation;
 }

@@ -25,4 +25,4 @@ export type {
   TemplateExpansion, TemplateExpansionDiagnostic, TemplateExpansionInput, TemplateExportResult, TemplateRulePreview,
 } from './template-expansion.js';
 export type { TemplateOutboundInputs, TemplateOutboundPreview, TemplateOutboundSelectionPreview } from './template-outbounds.js';
-export type { TemplateBusiness, TemplateBusinessDomain, TemplateBusinessRuleSource } from './template-businesses.js';
+export type { TemplateBusiness, TemplateBusinessDomain, TemplateBusinessRuleSource, TemplatePlatformPreset } from './template-businesses.js';

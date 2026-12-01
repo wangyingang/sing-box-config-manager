@@ -5,6 +5,7 @@ import { object, objects } from './json.js';
 import { appendDnsServers, preserveImplicitDnsDefault, validateDnsDependencies } from './template-dns.js';
 import { isTargetPlatform, type TargetPlatform } from './target-platform.js';
 import { expandBusinessRules, type TemplateBusiness, type TemplateBusinessRuleSource } from './template-businesses.js';
+import { templatePlatformDiagnostics } from './template-platforms.js';
 import { readTemplate } from './template-inspection.js';
 import { expandOutbounds, type TemplateOutboundInputs, type TemplateOutboundPreview } from './template-outbounds.js';
 import { pointer, type TemplateLocation } from './template-jsonc.js';
@@ -33,6 +34,7 @@ export interface TemplateExpansionDiagnostic extends Diagnostic {
   line?: number;
   column?: number;
   first?: TemplateLocation;
+  platform?: TargetPlatform;
   business?: TemplateBusinessRuleSource;
 }
 
@@ -216,6 +218,8 @@ export function expandTemplate({
       removedEvaluate = nodeAtPointer(parsed.root, evaluatePath);
     }
   }
+  const platformDiagnostics = templatePlatformDiagnostics(parsed.root, parsed.value, parsed.locate, [platform], inactiveRules);
+  diagnostics.push(...platformDiagnostics.filter(diagnostic => diagnostic.severity === 'error'));
   const report = (diagnostic: Diagnostic) => {
     const node = nodeAtPointer(parsed.root, diagnostic.path)
       ?? nodeAtPointer(parsed.root, diagnostic.path.slice(0, diagnostic.path.lastIndexOf('/')));
@@ -234,7 +238,7 @@ export function expandTemplate({
     const options = config[section];
     const nodes = findNodeAtLocation(parsed.root, [section, 'rules'])?.children;
     const insertion = section === 'dns' ? parsed.value.dnsRules : parsed.value.routeRules;
-    const businessRules = expandBusinessRules(section, businesses, insertion, businessTargets[section], diagnostic => {
+    const businessRules = expandBusinessRules(section, businesses, insertion, platform, businessTargets[section], diagnostic => {
       const location = diagnostic.business.insertion;
       diagnostics.push({ ...location, ...diagnostic });
     });
@@ -291,7 +295,9 @@ export function expandTemplate({
       const validator = compileSchema(target.schema, {
         formatAssertion: 'meta-schema', throwOnInvalidSchema: true, throwOnInvalidRef: true,
       });
-      for (const issue of validator.validate(config).errors) {
+      const { errors } = validator.validate(config);
+      if (!errors.length) diagnostics.push(...platformDiagnostics.filter(diagnostic => diagnostic.severity === 'warning'));
+      for (const issue of errors) {
         const missingKey = issue.code === 'required-property-error' ? issue.data.key : undefined;
         const path = issue.data.pointer.replace(/^#/, '') + (typeof missingKey === 'string' ? pointer([missingKey]) : '');
         const { node, source } = locateSchemaError(path, parsed.root, preview);
