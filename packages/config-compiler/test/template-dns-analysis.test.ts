@@ -56,6 +56,47 @@ test('identifies the template rejection and DNS server selection of a fully cove
   assert.deepEqual(expansion.exportConfig(), exported);
 });
 
+for (const { name, template, match } of [
+  {
+    name: 'domain suffix',
+    template: dnsCoverageTemplate.replace('"domain": "ok.example"', '"domain_suffix": "ok.example"'),
+    match: { domains: [{ value: 'ok.example', match: 'domain_suffix' }] },
+  },
+  {
+    name: 'inline rule set',
+    template: dnsCoverageTemplate.replace('"domain": "ok.example"', '"rule_set": "voice-sites"')
+      .replace('"route": {', `"route": {
+    "rule_set": [{ "type": "inline", "tag": "voice-sites", "rules": [{ "domain": "ok.example" }] }],`),
+    match: { ruleSets: ['voice-sites'] },
+  },
+] as const) {
+  test(`reports a fully covered DNS business with the same ${name} as a template rejection`, () => {
+    const expansion = expandTemplate({
+      ...ecsInput,
+      template: template.replace('"dns-business"', '"chosen"'),
+      businesses: [{
+        id: 'voice',
+        dns: { ...match, action: { type: 'route', server: 'chosen' } },
+        route: { domains: [{ value: 'ok.example' }], action: { type: 'route', outbound: 'direct' } },
+      }],
+    });
+    const exported = expansion.exportConfig();
+    assert.ok(exported.ok, JSON.stringify(exported.diagnostics));
+    const report = expansion.analyzeDns();
+    assert.equal(report.status, 'analyzed');
+    assert.deepEqual([...report.branches()].map(({ outcome }) => outcome), [
+      { kind: 'reject', rule: 0, method: 'default', skipsFrom: 1 },
+      { kind: 'default', server: 'dns-default' },
+    ]);
+    assert.deepEqual(report.coverage.map(({ kind, by, business, server }) => ({ kind, by, id: business.id, server })), [
+      { kind: 'full', by: [0], id: 'voice', server: 'chosen' },
+    ]);
+    assert.deepEqual(report.rules[report.coverage[0].by[0]].source,
+      { kind: 'template', location: { path: '/dns/rules/0', line: 9, column: 7 } });
+    assert.deepEqual(expansion.exportConfig(), exported);
+  });
+}
+
 test('reports partial coverage and preserves DNS server selection for an uncovered domain', () => {
   const expansion = expandDnsCoverage(['ok.example', 'other.example']);
   const exported = expansion.exportConfig();
