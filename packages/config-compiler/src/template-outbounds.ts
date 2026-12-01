@@ -198,7 +198,7 @@ export function expandOutbounds(
   config: Obj, template: TemplateInspection, platform: TargetPlatform,
   { userOutbounds = [], outboundMemberAppends = {}, outboundSelections = {} }: TemplateOutboundInputs,
   report: Report,
-): TemplateOutboundPreview {
+) {
   const templateOutboundCount = Array.isArray(config.outbounds) ? config.outbounds.length : 0;
   if (userOutbounds.length) {
     if (config.outbounds === undefined || Array.isArray(config.outbounds)) {
@@ -287,9 +287,17 @@ export function expandOutbounds(
 
   const routeFinal = object(config.route) ? config.route.final : undefined;
   const firstTag = object(entries[0]) ? entries[0].tag || '0' : null;
-  return {
+  const preview: TemplateOutboundPreview = {
     outbounds: structuredClone(objects(config.outbounds)),
     defaultOutbound: typeof routeFinal === 'string' && routeFinal ? routeFinal : typeof firstTag === 'string' ? firstTag : null,
     requiredOutbounds,
+  };
+  const businessOutboundTags = new Set<string>();
+  for (const [tag, { definition, path }] of outbounds) {
+    const templateDirect = definition.type === 'direct' && path[0] === 'outbounds' && Number(path[1]) < templateOutboundCount;
+    if (isProxyType(definition.type) || templateDirect) businessOutboundTags.add(tag);
+  }
+  return {
+    preview, businessOutboundTags,
   };
 }
