@@ -1,5 +1,5 @@
 import { object, objects, strings } from './json.js';
-import type { TemplateInlineRuleSet } from './template-inspection.js';
+import { inlineRuleSetTag, isInlineRuleSetType, type TemplateInlineRuleSetSlot } from './template-inspection.js';
 import { pointer } from './template-jsonc.js';
 import { matchValueConditions, type TemplateBusinessDomain } from './template-match-values.js';
 import type { Diagnostic, Json, Obj } from './types.js';
@@ -18,16 +18,11 @@ export interface TemplateInlineRuleSetInputs {
 
 type Report = (diagnostic: Diagnostic) => void;
 
-function isInlineRuleSet(definition: Obj): boolean {
-  return definition.type === undefined || definition.type === '' || definition.type === 'inline';
-}
-
 function fillInlineRuleSets(
-  config: Obj, markers: readonly TemplateInlineRuleSet[],
+  config: Obj, slots: ReadonlyMap<string, TemplateInlineRuleSetSlot>,
   values: NonNullable<TemplateInlineRuleSetInputs['inlineRuleSetValues']>, report: Report,
 ) {
   const ruleSets = object(config.route) && Array.isArray(config.route.rule_set) ? config.route.rule_set : [];
-  const open = new Map(markers.map(marker => [marker.tag, marker]));
   for (const [tag, { domains = [], destinationIPs = [] }] of Object.entries(values)) {
     const hasDomains = domains.some(({ value }) => value.trim());
     const hasIPs = destinationIPs.some(value => value.trim());
@@ -36,21 +31,19 @@ function fillInlineRuleSets(
       report({ severity: 'error', code: `INLINE_RULE_SET_${code}`, path: pointer(['inlineRuleSetValues', tag, ...field]),
         message: `内联规则集 ${JSON.stringify(tag)}：${message}` });
     }
-    const marker = open.get(tag);
-    if (!marker) {
+    const slot = slots.get(tag);
+    if (!slot) {
       error('VALUES_UNAVAILABLE', '当前模板没有开放此 tag，请移动或删除原有填写内容');
       continue;
     }
-    const { usage, location } = marker;
+    const { usage, setIndex, ruleIndex } = slot;
     if (usage === 'domain' && hasIPs) error('VALUE_KIND', '该占位只接受域名', 'destinationIPs');
     if (usage === 'ip' && hasDomains) error('VALUE_KIND', '该占位只接受目标 IP 或 CIDR', 'domains');
     const conditions = matchValueConditions(usage === 'domain' ? domains : [], usage === 'ip' ? destinationIPs : [],
       error);
     if (!Object.keys(conditions).length) continue;
-    // Inspection has already verified the marker points to a rule in the original array.
-    const [, , , setIndex, , ruleIndex] = location.path.split('/');
-    const definition = ruleSets[Number(setIndex)];
-    if (object(definition) && Array.isArray(definition.rules)) definition.rules[Number(ruleIndex)] = conditions;
+    const definition = ruleSets[setIndex];
+    if (object(definition) && Array.isArray(definition.rules)) definition.rules[ruleIndex] = conditions;
   }
 }
 
@@ -65,13 +58,14 @@ function appendInlineRuleSets(config: Obj, definitions: readonly Obj[], report: 
   const additions: Obj[] = [];
   for (const [index, definition] of definitions.entries()) {
     const path = pointer(['userInlineRuleSets', index]);
-    if (!object(definition) || !isInlineRuleSet(definition) || !Array.isArray(definition.rules)) {
+    if (!object(definition) || !isInlineRuleSetType(definition.type) || !Array.isArray(definition.rules)) {
       report({ severity: 'error', code: 'USER_INLINE_RULE_SET_INVALID', path,
         message: '用户规则集必须是含 rules 数组的原生内联规则集' });
       continue;
     }
-    if (typeof definition.tag !== 'string' || !definition.tag.trim()) {
-      report({ severity: 'error', code: 'TAG_REQUIRED', path: `${path}/tag`, message: '用户内联规则集必须有非空的本地 tag' });
+    if (!inlineRuleSetTag(definition.tag)) {
+      report({ severity: 'error', code: 'INLINE_RULE_SET_TAG_INVALID', path: `${path}/tag`,
+        message: '用户内联规则集必须恰好有一个非空的本地 tag' });
       continue;
     }
     additions.push(definition);
@@ -90,17 +84,20 @@ function isDomainOnly(rule: Json): boolean {
     return Object.keys(rule).every(key => ['type', 'mode', 'rules', 'invert'].includes(key))
       && Array.isArray(rule.rules) && rule.rules.length > 0 && rule.rules.every(isDomainOnly);
   }
-  return Object.keys(rule).every(key => key === 'type' || key === 'invert' || domainMatchers.has(key))
+  // Empty CIDR lists do not add a native IP match condition.
+  return Object.entries(rule).every(([key, value]) => key === 'type' || key === 'invert' || domainMatchers.has(key)
+    || ((key === 'ip_cidr' || key === 'source_ip_cidr') && Array.isArray(value) && !value.length))
     && [...domainMatchers].some(key => strings(rule[key]).some(value => value.trim()));
 }
 
 export function expandInlineRuleSets(
-  config: Obj, markers: readonly TemplateInlineRuleSet[],
+  config: Obj, slots: ReadonlyMap<string, TemplateInlineRuleSetSlot>,
   { inlineRuleSetValues = {}, userInlineRuleSets = [] }: TemplateInlineRuleSetInputs, report: Report,
 ) {
-  fillInlineRuleSets(config, markers, inlineRuleSetValues, report);
+  fillInlineRuleSets(config, slots, inlineRuleSetValues, report);
   appendInlineRuleSets(config, userInlineRuleSets, report);
-  const definitions = objects(object(config.route) ? config.route.rule_set : undefined).filter(isInlineRuleSet);
+  const definitions = objects(object(config.route) ? config.route.rule_set : undefined)
+    .filter(definition => isInlineRuleSetType(definition.type));
   const domainOnlyByTag = new Map<string, boolean>();
   for (const { tag, rules } of definitions) {
     const domainOnly = Array.isArray(rules) && rules.length > 0 && rules.every(isDomainOnly);

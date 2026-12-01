@@ -225,7 +225,7 @@ export function expandTemplate({
     diagnostics.push({ ...diagnostic, ...(node && node !== parsed.root && parsed.locate(diagnostic.path, node.offset)) });
   };
   const preserveLocalDns = appendDnsServers(config, userDnsServers, report);
-  const inlineRuleSets = expandInlineRuleSets(config, parsed.value.inlineRuleSets, { inlineRuleSetValues, userInlineRuleSets }, report);
+  const inlineRuleSets = expandInlineRuleSets(config, parsed.inlineRuleSetSlots, { inlineRuleSetValues, userInlineRuleSets }, report);
   const outbounds = expandOutbounds(config, parsed.value, { platform, inactiveRules }, outboundInputs, report);
   if (preserveLocalDns) preserveImplicitDnsDefault(config, outbounds.resources);
   const businessTargets = { dns: new Set(outbounds.resources.dnsServers.keys()), route: outbounds.businessOutboundTags };

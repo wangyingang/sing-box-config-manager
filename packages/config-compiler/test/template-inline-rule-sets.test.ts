@@ -23,7 +23,7 @@ const template = `// @sing-box-version 1.14
         { "domain_suffix": "placeholder.invalid" },
         { "domain_keyword": "internal" }
       ] },
-      { "type": "inline", "tag": "private-destinations", "rules": [
+      { "type": "inline", "tag": ["private-destinations"], "rules": [
         // @user-values ip
         { "ip_cidr": "192.0.2.0/24" }
       ] },
@@ -54,7 +54,7 @@ test('fills only the marked rules and restores referenced placeholders when valu
       { domain: ['exact.example'], domain_suffix: ['suffix.example'], domain_regex: ['^regex[0-9]+\\.example$'] },
       { domain_keyword: 'internal' },
     ] },
-    { type: 'inline', tag: 'private-destinations', rules: [{ ip_cidr: ['198.51.100.7', '2001:db8::/48'] }] },
+    { type: 'inline', tag: ['private-destinations'], rules: [{ ip_cidr: ['198.51.100.7', '2001:db8::/48'] }] },
   ];
   assert.deepEqual(filled.preview.inlineRuleSets.slice(0, 2), expected);
   assert.deepEqual(JSON.parse(result.value.json).route.rule_set.slice(0, 2), expected);
@@ -199,4 +199,23 @@ test('locates a missing business set and skips checks for disabled businesses', 
   ]);
   assert.deepEqual(draft.preview.route[1].conditions, { rule_set: ['missing'] });
   assert.equal(draft.exportConfig().ok, false);
+});
+
+test('accepts a native single-tag array and ignores an empty IP matcher in a DNS set', () => {
+  const expansion = expandTemplate({
+    ...input,
+    userInlineRuleSets: [
+      { tag: ['aliased-form'], rules: [{ domain_suffix: 'array.example' }] },
+      { tag: 'empty-ip', rules: [{ domain_suffix: 'dns.example', ip_cidr: [], source_ip_cidr: [] }] },
+    ],
+    businesses: [{
+      id: 'work',
+      dns: { ruleSets: ['empty-ip'], action: { type: 'reject' } },
+      route: { ruleSets: ['aliased-form'], action: { type: 'reject' } },
+    }],
+  });
+  const result = expansion.exportConfig();
+  assert.ok(result.ok, JSON.stringify(result.diagnostics));
+  assert.deepEqual(JSON.parse(result.value.json).route.rule_set.at(-2).tag, ['aliased-form']);
+  assert.deepEqual(expansion.preview.dns[1].conditions, { rule_set: ['empty-ip'] });
 });

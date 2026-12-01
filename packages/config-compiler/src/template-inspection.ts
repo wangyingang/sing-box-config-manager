@@ -1,4 +1,4 @@
-import { findNodeAtLocation, findNodeAtOffset, getNodePath, type JSONPath, type Node } from 'jsonc-parser';
+import { findNodeAtLocation, findNodeAtOffset, getNodePath, getNodeValue, type JSONPath, type Node } from 'jsonc-parser';
 import { isTargetPlatform, type TargetPlatform } from './target-platform.js';
 import { parseTemplateJsonc, pointer, type TemplateDiagnostic, type TemplateDirective, type TemplateLocation } from './template-jsonc.js';
 
@@ -13,6 +13,12 @@ export interface TemplateInlineRuleSet {
   tag: string;
   usage: 'domain' | 'ip';
   location: TemplateLocation;
+}
+
+export interface TemplateInlineRuleSetSlot {
+  usage: TemplateInlineRuleSet['usage'];
+  setIndex: number;
+  ruleIndex: number;
 }
 
 export interface TemplateRuleInsertion {
@@ -67,6 +73,15 @@ function textProperty(node: Node | undefined, key: string): string | undefined {
 function groupType(node: Node): TemplateProxyGroup['type'] | undefined {
   const type = textProperty(node, 'type');
   return type === 'selector' || type === 'urltest' ? type : undefined;
+}
+
+export function isInlineRuleSetType(type: unknown): boolean {
+  return type === undefined || type === '' || type === 'inline';
+}
+
+export function inlineRuleSetTag(value: unknown): string | undefined {
+  const tag = Array.isArray(value) && value.length === 1 ? value[0] : value;
+  if (typeof tag === 'string' && tag.trim()) return tag;
 }
 
 function insertionArray(target: Node | undefined, offset: number): Node | undefined {
@@ -141,7 +156,8 @@ export function inspectTemplate(source: string): TemplateInspectionResult {
 }
 
 export function readTemplate(source: string): TemplateInspectionResult &
-  ({ ok: true; root: Node; locate: (path: string, offset: number) => TemplateLocation } | { ok: false }) {
+  ({ ok: true; root: Node; locate: (path: string, offset: number) => TemplateLocation;
+    inlineRuleSetSlots: ReadonlyMap<string, TemplateInlineRuleSetSlot> } | { ok: false }) {
   const { root, directives, diagnostics, locate, error } = parseTemplateJsonc(source);
   if (!root || diagnostics.length) return { ok: false, diagnostics };
 
@@ -180,6 +196,7 @@ export function readTemplate(source: string): TemplateInspectionResult &
   const insertions: Record<'dns' | 'route', TemplateRuleInsertion | null> = { dns: null, route: null };
   const appendableGroups = new Set<Node>();
   const inlineRuleSets: TemplateInlineRuleSet[] = [];
+  const inlineRuleSetSlots = new Map<string, TemplateInlineRuleSetSlot>();
   const platformRestrictions = new Map<Node, TemplatePlatformRestriction>();
   const ecs = new Map<'evaluate' | 'respond', { rule: Node; location: TemplateLocation }>();
   const outboundReferences: { name: string; owner: Node; location: TemplateLocation }[] = [];
@@ -242,22 +259,26 @@ export function readTemplate(source: string): TemplateInspectionResult &
         const rules = target?.parent;
         const set = rules?.parent?.parent;
         const kind = set ? findNodeAtLocation(set, ['type']) : undefined;
-        const tag = textProperty(set, 'tag');
+        const tagNode = set && findNodeAtLocation(set, ['tag']);
+        const tag = inlineRuleSetTag(tagNode && getNodeValue(tagNode));
+        const setIndex = targetPath[2];
+        const ruleIndex = targetPath[4];
         const valid = isObjectStart && rules?.type === 'array'
           && !!set && ruleSets?.type === 'array' && set.parent === ruleSets
           && rules === findNodeAtLocation(set, ['rules'])
-          && (!kind || kind.type === 'string' && ['', 'inline'].includes(kind.value)) && !!tag?.trim();
+          && (!kind || kind.type === 'string' && isInlineRuleSetType(kind.value)) && !!tag;
         if (!set) {
           claim(marker, path, false);
           break;
         }
         const location = claim(marker, path, valid, pointer(getNodePath(set)));
-        if (!location || !tag) break;
+        if (!location || !tag || typeof setIndex !== 'number' || typeof ruleIndex !== 'number') break;
         if (argument !== 'domain' && argument !== 'ip') {
           error('TEMPLATE_MARKER_ARGUMENT', path, offset, `${name} 需要 domain 或 ip`);
           break;
         }
         inlineRuleSets.push({ tag, usage: argument, location });
+        inlineRuleSetSlots.set(tag, { usage: argument, setIndex, ruleIndex });
         break;
       }
       case '@platforms': {
@@ -372,5 +393,5 @@ export function readTemplate(source: string): TemplateInspectionResult &
   return { ok: true, value: { versionLine, platforms, proxyGroups, inlineRuleSets,
     dnsRules: insertions.dns, routeRules: insertions.route, platformRestrictions: [...platformRestrictions.values()],
     ecsRules: evaluate && respond ? { evaluate: evaluate.location, respond: respond.location } : null,
-    requiredOutbounds: [...requiredOutbounds.values()] }, diagnostics, root, locate };
+    requiredOutbounds: [...requiredOutbounds.values()] }, diagnostics, root, locate, inlineRuleSetSlots };
 }
