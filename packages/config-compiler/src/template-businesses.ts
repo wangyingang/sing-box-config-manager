@@ -1,4 +1,5 @@
 import type { TemplateRuleInsertion } from './template-inspection.js';
+import type { TemplateInlineRuleSetMatch } from './template-inline-rule-sets.js';
 import { pointer, type TemplateLocation } from './template-jsonc.js';
 import { matchValueConditions, type TemplateBusinessDomain } from './template-match-values.js';
 import type { Diagnostic, Obj } from './types.js';
@@ -36,7 +37,8 @@ type BusinessDiagnostic = Diagnostic & { business: TemplateBusinessRuleSource };
 
 export function expandBusinessRules(
   section: RuleSection, businesses: readonly TemplateBusiness[], insertion: TemplateRuleInsertion | null,
-  targets: ReadonlySet<string>, inlineRuleSetDomains: ReadonlyMap<string, boolean>, report: (diagnostic: BusinessDiagnostic) => void,
+  targets: ReadonlySet<string>, inlineRuleSets: ReadonlyMap<string, TemplateInlineRuleSetMatch>,
+  report: (diagnostic: BusinessDiagnostic) => void,
 ): BusinessRule[] {
   const rules: BusinessRule[] = [];
   for (const [index, business] of businesses.entries()) {
@@ -57,10 +59,13 @@ export function expandBusinessRules(
     for (const [index, tag] of (policy.ruleSets ?? []).entries()) {
       if (!tag.trim()) continue;
       ruleSets.push(tag);
-      const domainOnly = inlineRuleSetDomains.get(tag);
-      if (domainOnly === undefined) {
+      const ruleSet = inlineRuleSets.get(tag);
+      if (!ruleSet) {
         error('BUSINESS_RULE_SET_MISSING', `找不到内联规则集 ${JSON.stringify(tag)}`, 'ruleSets', index);
-      } else if (section === 'dns' && !domainOnly) {
+      } else if (ruleSet.unsupportedPlatform) {
+        error('BUSINESS_RULE_SET_PLATFORM_UNSUPPORTED',
+          `引用的内联规则集 ${JSON.stringify(tag)} 不适用于目标平台 ${ruleSet.unsupportedPlatform}`, 'ruleSets', index);
+      } else if (section === 'dns' && !ruleSet.domainOnly) {
         error('BUSINESS_DNS_RULE_SET_NOT_DOMAIN', `引用的内联规则集 ${JSON.stringify(tag)} 必须只匹配域名`, 'ruleSets', index);
       }
     }

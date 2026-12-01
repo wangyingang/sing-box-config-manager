@@ -225,8 +225,11 @@ export function expandTemplate({
     diagnostics.push({ ...diagnostic, ...(node && node !== parsed.root && parsed.locate(diagnostic.path, node.offset)) });
   };
   const preserveLocalDns = appendDnsServers(config, userDnsServers, report);
-  const inlineRuleSets = expandInlineRuleSets(config, parsed.inlineRuleSetSlots, { inlineRuleSetValues, userInlineRuleSets }, report);
-  const outbounds = expandOutbounds(config, parsed.value, { platform, inactiveRules }, outboundInputs, report);
+  const platformContext = { platform, inactiveRules };
+  const inlineRuleSets = expandInlineRuleSets(
+    config, parsed.inlineRuleSetSlots, platformContext, { inlineRuleSetValues, userInlineRuleSets }, report,
+  );
+  const outbounds = expandOutbounds(config, parsed.value, platformContext, outboundInputs, report);
   if (preserveLocalDns) preserveImplicitDnsDefault(config, outbounds.resources);
   const businessTargets = { dns: new Set(outbounds.resources.dnsServers.keys()), route: outbounds.businessOutboundTags };
 
@@ -239,7 +242,7 @@ export function expandTemplate({
     const nodes = findNodeAtLocation(parsed.root, [section, 'rules'])?.children;
     const insertion = section === 'dns' ? parsed.value.dnsRules : parsed.value.routeRules;
     const businessRules = expandBusinessRules(
-      section, businesses, insertion, businessTargets[section], inlineRuleSets.domainOnlyByTag, diagnostic => {
+      section, businesses, insertion, businessTargets[section], inlineRuleSets.byTag, diagnostic => {
         const location = diagnostic.business.insertion;
         diagnostics.push({ ...location, ...diagnostic });
       });

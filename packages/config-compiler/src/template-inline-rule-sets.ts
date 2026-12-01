@@ -1,4 +1,5 @@
-import { object, objects, strings } from './json.js';
+import { object, strings } from './json.js';
+import type { TargetPlatform } from './target-platform.js';
 import { inlineRuleSetTag, isInlineRuleSetType, type TemplateInlineRuleSetSlot } from './template-inspection.js';
 import { pointer } from './template-jsonc.js';
 import { isIPMatchValue, isRuleRegex, matchValueConditions, type TemplateBusinessDomain } from './template-match-values.js';
@@ -14,6 +15,11 @@ export interface TemplateInlineRuleSetInputs {
   inlineRuleSetValues?: Readonly<Record<string, TemplateInlineRuleSetValues>>;
   /** Complete native inline rule set definitions with a local tag. */
   userInlineRuleSets?: readonly Obj[];
+}
+
+export interface TemplateInlineRuleSetMatch {
+  domainOnly: boolean;
+  unsupportedPlatform?: TargetPlatform;
 }
 
 type Report = (diagnostic: Diagnostic) => void;
@@ -129,16 +135,21 @@ function isDomainOnly(rule: Json): boolean {
 
 export function expandInlineRuleSets(
   config: Obj, slots: ReadonlyMap<string, TemplateInlineRuleSetSlot>,
+  { platform, inactiveRules }: { platform: TargetPlatform; inactiveRules: ReadonlySet<string> },
   { inlineRuleSetValues = {}, userInlineRuleSets = [] }: TemplateInlineRuleSetInputs, report: Report,
 ) {
   fillInlineRuleSets(config, slots, inlineRuleSetValues, report);
   appendInlineRuleSets(config, userInlineRuleSets, report);
-  const definitions = objects(object(config.route) ? config.route.rule_set : undefined)
-    .filter(definition => isInlineRuleSetType(definition.type));
-  const domainOnlyByTag = new Map<string, boolean>();
-  for (const { tag, rules } of definitions) {
+  const ruleSets = object(config.route) && Array.isArray(config.route.rule_set) ? config.route.rule_set : [];
+  const definitions: Obj[] = [];
+  const byTag = new Map<string, TemplateInlineRuleSetMatch>();
+  for (const [index, definition] of ruleSets.entries()) {
+    if (!object(definition) || !isInlineRuleSetType(definition.type)) continue;
+    definitions.push(definition);
+    const { tag, rules } = definition;
     const domainOnly = Array.isArray(rules) && rules.length > 0 && rules.every(isDomainOnly);
-    for (const name of strings(tag)) domainOnlyByTag.set(name, domainOnly);
+    const unsupportedPlatform = inactiveRules.has(pointer(['route', 'rule_set', index])) ? platform : undefined;
+    for (const name of strings(tag)) byTag.set(name, { domainOnly, unsupportedPlatform });
   }
-  return { definitions, domainOnlyByTag };
+  return { definitions, byTag };
 }

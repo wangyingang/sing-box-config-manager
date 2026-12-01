@@ -244,3 +244,22 @@ test('validates native regex and IP matcher values inside user rule sets', () =>
   }] }).exportConfig();
   assert.ok(repaired.ok, JSON.stringify(repaired.diagnostics));
 });
+
+test('checks platform restrictions on template sets referenced by a business', () => {
+  const platformTemplate = template.replace(
+    '{ "tag": "closed-sites", "rules": [{ "domain": "closed.example" }] }',
+    '// @platforms android\n      { "tag": "closed-sites", "rules": [{ "package_name": "org.example.app" }] }',
+  );
+  const businesses = [{ id: 'android-app', route: { ruleSets: ['closed-sites'], action: { type: 'reject' } } }] as const;
+  const draft = expandTemplate({ ...input, template: platformTemplate, businesses, platform: 'windows' });
+  assert.deepEqual(draft.diagnostics.map(diagnostic => [diagnostic.code, diagnostic.path, diagnostic.business?.id]), [
+    ['BUSINESS_RULE_SET_PLATFORM_UNSUPPORTED', '/businesses/0/route/ruleSets/0', 'android-app'],
+  ]);
+  assert.match(draft.diagnostics[0].message, /closed-sites.*windows/);
+  assert.deepEqual(draft.preview.route[1].conditions, { rule_set: ['closed-sites'] });
+  assert.equal(draft.exportConfig().ok, false);
+
+  const repaired = expandTemplate({ ...input, template: platformTemplate, businesses, platform: 'android' }).exportConfig();
+  assert.ok(repaired.ok, JSON.stringify(repaired.diagnostics));
+  assert.deepEqual(JSON.parse(repaired.value.json).route.rules[1], { rule_set: ['closed-sites'], action: 'reject' });
+});
