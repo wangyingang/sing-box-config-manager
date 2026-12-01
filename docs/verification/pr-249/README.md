@@ -17,3 +17,15 @@ ddd80551a809f7a72bf4d75c29084c129d7f3f548eb4b9d64c4f9d20bd43f36e
 ```
 
 包内 `SHA256SUMS` 覆盖其余 18 份文件，`manifest.json` 记录原始证据文件的大小和摘要。解压后可执行 `shasum -a 256 -c SHA256SUMS` 核对完整性；完整性通过不改变原始验证结果。
+
+## 合入 main 后的复验
+
+最终 PR head 为 `28e62979f95467e7b6da8ea9f9b32b4061bcb9c1`，合入 `024db6a`，保留 workspace smoke 的 DNS、Route 两组公开包回归。DNS 实现与回归测试相对于各自基线的 stable patch-id 均为 `7627cc69979303c1c5bfd2e44040fe916a840050`，冲突处理没有改变这两份补丁。
+
+新 head 的 Compiler 类型检查、DNS 定向 67/67、禁网公开包 5/5、workspace smoke（DNS 5/5、Route 7/7）均通过。[新 head CI](https://github.com/wangyingang/sing-box-config-manager/actions/runs/46757909818) 的 Detect changes 与 Workspace checks 通过，Native sing-box 按工作流跳过。第二轮云端审查覆盖该 head，无 findings；review submissions、行内 comments 与 review threads 均为空，此后无代码修改。没有对新 head 重跑完整本地常规检查，前述 700 通过 / 2 跳过只属于 `626a017`。
+
+[复验证据](merge-revalidation.tar.gz) 含 12 份文件，保留命令、输出、源码身份、补丁对照、第二轮审查及 CI 快照、重新执行的合并前校验和两次未成功收尾的审计记录。包内含独立的 `manifest.json` 和 `SHA256SUMS`。外层归档 SHA-256：
+
+```text
+837034a7e6cc160515055aafc631f6c48092786a0c4cd587fbe8f50207920ff4
+```
