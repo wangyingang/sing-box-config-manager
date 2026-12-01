@@ -257,28 +257,31 @@ test('keeps DNS analysis tied to the expansion even after callers edit a report 
 });
 
 test('does not consider ECS after an earlier terminal rule has handled all A queries', () => {
-  const template = ecsTemplate.replace('      { "domain": "github.com"', '      { "query_type": "A", "action": "reject" },\n'
-    + '      { "domain": "github.com"');
-  const report = expandTemplate({
-    ...ecsInput, template, settings: { ecsEnabled: true }, trustedEcsSubnet: '223.5.5.0/24',
-  }).analyzeDns();
-  assert.equal(report.status, 'analyzed');
-  const branches = [...report.branches()];
-  assert.ok(branches.some(({ outcome }) => outcome.kind === 'reject'));
-  assert.ok(branches.some(({ outcome }) => outcome.kind === 'respond' && outcome.query.tag === 'first-answer'));
-  assert.ok(branches.every(({ steps }) => !steps.some(step => step.kind === 'evaluate' && step.query.tag === 'second-answer')));
+  for (const type of ['A', 1]) {
+    const template = ecsTemplate.replace('      { "domain": "github.com"',
+      `      { "query_type": ${JSON.stringify(type)}, "action": "reject" },\n      { "domain": "github.com"`);
+    const report = expandTemplate({
+      ...ecsInput, template, settings: { ecsEnabled: true }, trustedEcsSubnet: '223.5.5.0/24',
+    }).analyzeDns();
+    assert.equal(report.status, 'analyzed');
+    const branches = [...report.branches()];
+    assert.ok(branches.some(({ outcome }) => outcome.kind === 'reject'));
+    assert.ok(branches.some(({ outcome }) => outcome.kind === 'respond' && outcome.query.tag === 'first-answer'));
+    assert.ok(branches.every(({ steps }) => !steps.some(step => step.kind === 'evaluate' && step.query.tag === 'second-answer')));
+  }
 });
 
-test('a disabled DNSSEC matcher leaves the fallback based only on response availability', () => {
-  const template = ecsTemplate.replace('"match_response": "first-answer", "action": "respond"',
-    '"match_response": "first-answer", "query_dnssec": false, "action": "respond"');
-  const expansion = expandTemplate({ ...ecsInput, template });
-  assert.ok(expansion.exportConfig().ok, JSON.stringify(expansion.diagnostics));
-  const report = expansion.analyzeDns();
-  assert.equal(report.status, 'analyzed');
-  for (const { outcome, steps } of report.branches()) {
-    if (steps.some(step => step.kind === 'evaluate' && step.query.tag === 'first-answer' && step.available)) {
-      assert.equal(outcome.kind, 'respond');
-    }
+test('disabled DNS matchers leave the fallback based only on response availability', () => {
+  for (const option of ['query_dnssec', 'network_is_expensive', 'network_is_constrained']) {
+    const template = ecsTemplate.replace('"match_response": "first-answer", "action": "respond"',
+      `"match_response": "first-answer", "${option}": false, "action": "respond"`);
+    const expansion = expandTemplate({ ...ecsInput, platform: 'ios', template });
+    assert.ok(expansion.exportConfig().ok, JSON.stringify(expansion.diagnostics));
+    const report = expansion.analyzeDns();
+    assert.equal(report.status, 'analyzed');
+    const withFirstResponse = [...report.branches()].filter(({ steps }) =>
+      steps.some(step => step.kind === 'evaluate' && step.query.tag === 'first-answer' && step.available));
+    assert.equal(withFirstResponse.length, 1);
+    assert.ok(withFirstResponse.every(({ outcome }) => outcome.kind === 'respond'));
   }
 });

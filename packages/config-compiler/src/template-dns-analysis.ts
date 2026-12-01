@@ -47,7 +47,9 @@ type Walk = { rule: number; responses: Responses; trace?: Trace };
 
 const listConditions = new Set(['domain', 'domain_suffix', 'domain_keyword', 'domain_regex', 'query_type',
   'response_rcode', 'rule_set']);
-const enabledOnlyConditions = new Set(['query_dnssec', 'source_ip_is_private', 'ip_is_private', 'ip_accept_any']);
+const enabledOnlyConditions = new Set([
+  'query_dnssec', 'source_ip_is_private', 'ip_is_private', 'ip_accept_any', 'network_is_expensive', 'network_is_constrained',
+]);
 
 function responseTag(value: Json | undefined): string | null {
   return typeof value === 'string' && value ? value : null;
@@ -89,7 +91,9 @@ function predicateFactors(predicate: TemplateDnsPredicate): readonly string[] {
   const { query_type: queryType, ...rest } = conditions;
   if (queryType === undefined || conditions.invert === true) return [canonical({ ...predicate, conditions })];
   // Query type is a separate AND condition on the same request, even when examining a saved response.
-  const factors = [canonical({ kind: 'query-type', queryType })];
+  // The ECS A gate may use either the mnemonic or its DNS type code.
+  const types = Array.isArray(queryType) ? queryType.map(value => value === 'A' ? 1 : value) : queryType;
+  const factors = [canonical({ kind: 'query-type', types })];
   if (Object.keys(rest).length) factors.push(canonical({ ...predicate, conditions: rest }));
   return factors;
 }
