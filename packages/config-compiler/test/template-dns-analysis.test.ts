@@ -56,6 +56,115 @@ test('identifies the template rejection and DNS server selection of a fully cove
   assert.deepEqual(expansion.exportConfig(), exported);
 });
 
+function expandVoiceDnsCoverage(firstServer?: string) {
+  const route = firstServer === undefined ? ''
+    : `      { "domain": "ok.example", "action": "route", "server": ${JSON.stringify(firstServer)} },\n`;
+  const template = dnsCoverageTemplate.replace('"dns-business"', '"chosen"')
+    .replace('      { "domain": "ok.example", "action": "reject" }', reject => route + reject);
+  return expandTemplate({
+    ...ecsInput, template,
+    businesses: [{
+      id: 'voice',
+      dns: { domains: [{ value: 'ok.example', match: 'domain' }], action: { type: 'route', server: 'chosen' } },
+      route: { domains: [{ value: 'ok.example', match: 'domain' }], action: { type: 'route', outbound: 'direct' } },
+    }],
+  });
+}
+
+test('stops at an invalid DNS rule and omits the unreachable template rejection from coverage', () => {
+  const expansion = expandVoiceDnsCoverage('missing');
+  assert.deepEqual(expansion.preview.dns.map(({ action, source }) => ({
+    action, path: source.kind === 'template' ? source.location.path : source.path,
+  })), [
+    { action: { action: 'route', server: 'missing' }, path: '/dns/rules/0' },
+    { action: { action: 'reject' }, path: '/dns/rules/1' },
+    { action: { action: 'route', server: 'chosen' }, path: '/businesses/0/dns' },
+  ]);
+
+  const exported = expansion.exportConfig();
+  assert.equal(exported.ok, false);
+  const missingServer = exported.diagnostics.find(diagnostic => diagnostic.code === 'REFERENCE_MISSING'
+    && diagnostic.path === '/dns/rules/0/server' && diagnostic.message.includes('"missing"'));
+  assert.ok(missingServer);
+
+  const report = expansion.analyzeDns();
+  assert.equal(report.status, 'analyzed');
+  assert.deepEqual([...report.branches()].map(({ outcome }) => outcome), [
+    { kind: 'invalid-rule', rule: 0, diagnostics: [missingServer] },
+    { kind: 'default', server: 'dns-default' },
+  ]);
+  assert.deepEqual(report.coverage, []);
+});
+
+for (const { description, firstServer, expectedOutcome } of [
+  {
+    description: 'repairing the first template DNS rule',
+    firstServer: 'dns-default',
+    expectedOutcome: { kind: 'route', rule: 0, server: 'dns-default', skipsFrom: 1 },
+  },
+  {
+    description: 'deleting the first template DNS rule',
+    firstServer: undefined,
+    expectedOutcome: { kind: 'reject', rule: 0, method: 'default', skipsFrom: 1 },
+  },
+] as const) {
+  test(`attributes full DNS coverage to the first reachable template rule after ${description}`, () => {
+    const expansion = expandVoiceDnsCoverage(firstServer);
+    const report = expansion.analyzeDns();
+    assert.equal(report.status, 'analyzed');
+    assert.deepEqual([...report.branches()].map(({ outcome }) => outcome), [
+      expectedOutcome,
+      { kind: 'default', server: 'dns-default' },
+    ]);
+    assert.deepEqual(report.coverage.map(({ kind, by, business, server }) => ({ kind, by, id: business.id, server })), [
+      { kind: 'full', by: [0], id: 'voice', server: 'chosen' },
+    ]);
+    const blocker = report.rules[report.coverage[0].by[0]];
+    assert.equal(blocker.source.kind, 'template');
+    assert.equal(blocker.source.location.path, '/dns/rules/0');
+    assert.equal(blocker.action.action, expectedOutcome.kind);
+
+    const exported = expansion.exportConfig();
+    assert.ok(exported.ok, JSON.stringify(exported.diagnostics));
+    assert.equal(exported.value.version, '1.14.4');
+  });
+}
+
+for (const [description, mode, rules] of [
+  ['overlapping exact domains', 'and', [{ domain: ['ok.example', 'other.example'] }, { domain: ['ok.example', 'alt.example'] }]],
+  ['alternative exact domains', 'or', [{ domain: 'ok.example' }, { domain: 'alt.example' }]],
+  ['a domain or a query type', 'or', [{ domain: 'ok.example' }, { query_type: 'A' }]],
+] as const) {
+  test(`keeps only the reachable DNS coverage source after an invalid rule matching ${description}`, () => {
+    const invalidRule = { type: 'logical', mode, rules, action: 'route', server: 'missing' };
+    const template = dnsCoverageTemplate.replace('      { "domain": "ok.example", "action": "reject" }',
+      reject => `      ${JSON.stringify(invalidRule)},\n${reject},\n      { "domain": "other.example", "action": "reject" }`);
+    const report = expandDnsCoverage(['ok.example', 'other.example'], template).analyzeDns();
+    assert.equal(report.status, 'analyzed');
+    assert.deepEqual(report.coverage.map(({ kind, by, business, server }) => ({ kind, by, id: business.id, server })), [
+      { kind: 'partial', by: [2], id: 'work', server: 'dns-business' },
+    ]);
+    assert.deepEqual([...report.branches()].map(({ outcome }) => outcome.kind === 'invalid-rule' ? {
+      kind: outcome.kind, rule: outcome.rule,
+    } : outcome), [
+      { kind: 'invalid-rule', rule: 0 },
+      { kind: 'reject', rule: 2, method: 'default', skipsFrom: 3 },
+      { kind: 'default', server: 'dns-default' },
+    ]);
+  });
+}
+
+test('omits coverage after an invalid DNS rule whose logical conditions always match', () => {
+  const template = dnsCoverageTemplate.replace('      { "domain": "ok.example", "action": "reject" }', reject => `
+      { "type": "logical", "mode": "or", "invert": true, "rules": [{ "query_dnssec": false, "invert": true }],
+        "action": "route", "server": "missing" },
+${reject}`);
+  const report = expandDnsCoverage(['ok.example'], template).analyzeDns();
+  assert.equal(report.status, 'analyzed');
+  assert.deepEqual([...report.branches()].map(({ outcome }) => outcome.kind), ['invalid-rule']);
+  assert.deepEqual(report.coverage, []);
+});
+
 const voiceSitesTemplate = dnsCoverageTemplate.replace('"domain": "ok.example"', '"rule_set": "voice-sites"')
   .replace('"route": {', `"route": {
     "rule_set": [{ "type": "inline", "tag": "voice-sites", "rules": [{ "domain": "ok.example" }] }],`);
