@@ -221,6 +221,60 @@ test('the repaired rule-set declaration lets the template reject and fully cover
   assert.equal(report.rules[1].onMatch, null);
 });
 
+function analyzeVoiceAfterInvalidSet(fixedRules: readonly object[], domains = ['voice.example']) {
+  return analyze({ platform: 'macos-standalone', target: baseInput.target,
+    template: `// @sing-box-version 1.14
+    {
+      "outbounds": [{ "type": "direct", "tag": "egress" }],
+      "route": {
+        "rule_set": [{ "type": "inline", "tag": "bad", "rules": [{ "domain": "bad.example", "invert": 7 }] }],
+        "rules": [
+          ${fixedRules.map(rule => JSON.stringify(rule)).join(',\n')},
+          // @user-route-rules
+        ]
+      }
+    }`,
+    businesses: [{ id: 'voice', route: { domains: domains.map(value => ({ match: 'domain', value })),
+      action: { type: 'route', outbound: 'egress' } } }],
+  });
+}
+
+const rejectVoice = { domain: 'voice.example', action: 'reject' };
+
+test('an invalid rule-set match preserves coverage established before it', () => {
+  const { report } = analyzeVoiceAfterInvalidSet([rejectVoice, { rule_set: 'bad', action: 'reject' }]);
+  assert.equal(report.rules[1].onMatch?.kind, 'invalid-rule');
+  assert.equal(report.rules[2].onMatch, null);
+  assert.deepEqual(report.coverage.map(({ kind, by, business, outbound }) => [kind, by, business.id, outbound]),
+    [['full', [0], 'voice', 'egress']]);
+});
+
+test('an unconditional invalid rule-set match leaves no later coverage source', () => {
+  const { report } = analyzeVoiceAfterInvalidSet([
+    { type: 'logical', mode: 'or', rules: [{ rule_set: 'bad' }, { ip_is_private: false }], action: 'reject' },
+    rejectVoice,
+  ]);
+  assert.equal(report.rules[0].onMatch?.kind, 'invalid-rule');
+  assert.equal(report.rules[0].onMiss, null);
+  assert.equal(report.rules[1].onMatch, null);
+  assert.deepEqual(report.coverage, []);
+});
+
+test('a wider Route rule covers only domains still reachable after an invalid rule-set match', () => {
+  const rules = [
+    { type: 'logical', mode: 'or', rules: [{ rule_set: 'bad' }, { domain: 'voice.example' }], action: 'reject' },
+    { domain: ['voice.example', 'other.example'], action: 'reject' },
+  ];
+  const { report } = analyzeVoiceAfterInvalidSet(rules);
+  assert.equal(report.rules[0].onMiss, 1);
+  assert.deepEqual(report.rules[1].onMatch, { kind: 'reject' });
+  assert.equal(report.rules[2].onMatch, null);
+  assert.deepEqual(report.coverage, []);
+
+  const mixed = analyzeVoiceAfterInvalidSet(rules, ['voice.example', 'other.example']);
+  assert.deepEqual(mixed.report.coverage.map(({ kind, by }) => ({ kind, by })), [{ kind: 'partial', by: [1] }]);
+});
+
 test('a Route rule receives a declaration error once across nested references to its retained aliases', () => {
   const { expansion, report } = analyze({
     platform: 'macos-standalone', target: baseInput.target,
@@ -244,6 +298,44 @@ test('a Route rule receives a declaration error once across nested references to
   assert.equal(report.rules[0].onMiss, 1);
   assert.deepEqual(report.rules[1].onMatch, { kind: 'invalid-rule', diagnostics: [declarationError] });
 });
+
+for (const [name, rules] of [
+  ['direct', [
+    { rule_set: 'bad', RULE_SET: 'good', action: 'reject' },
+    { RULE_SET: 'bad', action: 'reject' },
+  ]],
+  ['reordered', [
+    { rule_set: 'bad', RULE_SET: 'good', action: 'reject' },
+    { RULE_SET: 'good', rule_set: 'bad', action: 'reject' },
+  ]],
+  ['logical', [
+    { TYPE: 'logical', mode: 'or', RULES: [{ rule_set: 'bad', RULE_SET: 'good' }], action: 'reject' },
+    { TYPE: 'logical', mode: 'or', RULES: [{ RULE_SET: 'bad' }], action: 'reject' },
+  ]],
+] as const) {
+  test(`only the effective rule-set field selects declaration errors in a ${name} Route rule`, () => {
+    const routeOptions = schema.$defs.RouteOptions;
+    const target = { version: '1.14.4', schema: { ...schema, $defs: { ...schema.$defs, RouteOptions: {
+      ...routeOptions, properties: { ...routeOptions.properties, rules: { type: 'array' } },
+    } } } };
+    const { expansion, report } = analyze({ platform: 'macos-standalone', target,
+      template: `// @sing-box-version 1.14
+      { "route": {
+        "rule_set": [
+          { "type": "inline", "tag": "good", "rules": [{ "domain": "good.example" }] },
+          { "type": "inline", "tag": "bad", "rules": [{ "domain": "bad.example", "invert": 7 }] }
+        ],
+        "rules": ${JSON.stringify(rules)}
+      } }`,
+    });
+    const declarationError = expansion.diagnostics.find(diagnostic =>
+      diagnostic.code === 'SCHEMA_INVALID' && diagnostic.path === '/route/rule_set/1');
+    assert.ok(declarationError);
+    assert.deepEqual(report.rules.map(step => step.onMatch), [
+      { kind: 'reject' }, { kind: 'invalid-rule', diagnostics: [declarationError] },
+    ]);
+  });
+}
 
 test('a rule requiring both TCP and UDP cannot cover part of a business', () => {
   const custom = `// @sing-box-version 1.14

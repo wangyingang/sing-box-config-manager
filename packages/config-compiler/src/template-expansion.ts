@@ -402,7 +402,8 @@ export function expandTemplate({
     analyzeDns: () => analyzeTemplateDns(dns, dnsRules, analysisDiagnostics,
       { declarations: route?.rule_set, conflicts: analysisConflicts }),
     analyzeRoute: () => analyzeTemplateRoute(structuredClone(routeRules), structuredClone(analysisDiagnostics),
-      outboundTypes, fallback, { declarations: route?.rule_set, unavailable: unavailableRuleSets, conflicts: analysisConflicts }),
+      outboundTypes, fallback, { declarations: route?.rule_set, unavailable: unavailableRuleSets, conflicts: analysisConflicts,
+        nativeReferenceFields: ruleSets.nativeReferenceFields }),
     exportConfig: () => allowed && json !== undefined
       ? { ok: true, value: { json, version }, diagnostics } : { ok: false, diagnostics },
   };
