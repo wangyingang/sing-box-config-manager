@@ -6,6 +6,9 @@ import { ecsInput } from './template-ecs-fixture.js';
 const domain = { domain: 'extra.example', action: 'reject' };
 const ruleSet = { rule_set: 'work-sites', action: 'reject' };
 const exact = { match: 'domain', value: 'extra.example' } as const;
+const suffix = { match: 'domain_suffix', value: 'research.example' } as const;
+const regex = { match: 'domain_regex', value: '^other\\.example$' } as const;
+const rejectRegex = { domain_regex: regex.value, action: 'reject' };
 const workSites = { type: 'inline', tag: 'work-sites', rules: [{ domain: 'inside.example' }] };
 
 for (const { name, prefix, domains = [exact], sets = [workSites], coverage, chosen } of [
@@ -22,8 +25,30 @@ for (const { name, prefix, domains = [exact], sets = [workSites], coverage, chos
     prefix: [ruleSet, { rule_set: 'partner-sites', action: 'reject' }, domain],
     coverage: [{ kind: 'full', by: [0, 1, 2] }], chosen: false },
   { name: 'a rejected rule set and an uncovered domain regex',
-    domains: [{ match: 'domain_regex', value: '^other\\.example$' }],
+    domains: [regex],
     prefix: [ruleSet], coverage: [{ kind: 'partial', by: [0] }], chosen: true },
+  { name: 'a rejected exact domain alongside an uncovered suffix',
+    domains: [exact, suffix], prefix: [domain], coverage: [{ kind: 'partial', by: [0] }], chosen: true },
+  { name: 'separate rejections for an exact domain, a suffix and the rule set',
+    domains: [exact, suffix], prefix: [domain, { domain_suffix: suffix.value, action: 'reject' }, ruleSet],
+    coverage: [{ kind: 'full', by: [0, 1, 2] }], chosen: false },
+  { name: 'one rejection listing both an exact domain and a suffix',
+    domains: [exact, suffix], prefix: [{ ...domain, domain_suffix: suffix.value }, ruleSet],
+    coverage: [{ kind: 'full', by: [0, 1] }], chosen: false },
+  { name: 'an identical regex and a rule set rejected before an unconditional rule',
+    domains: [regex], prefix: [rejectRegex, ruleSet, { action: 'reject' }],
+    coverage: [{ kind: 'full', by: [0, 1] }], chosen: false },
+  { name: 'a rule set rejection followed by a rejection for the identical regex',
+    domains: [regex], prefix: [ruleSet, rejectRegex], coverage: [{ kind: 'full', by: [0, 1] }], chosen: false },
+  { name: 'a query-type guard on an exact domain and a suffix',
+    domains: [exact, suffix], prefix: [{ ...domain, domain_suffix: suffix.value, query_type: 'A' }],
+    coverage: [], chosen: true },
+  { name: 'a saved-response guard on a regex',
+    domains: [regex], prefix: [{ action: 'evaluate', server: 'normal' }, { ...rejectRegex, match_response: true }],
+    coverage: [], chosen: true },
+  { name: 'an inverted exact domain and suffix',
+    domains: [exact, suffix], prefix: [{ ...domain, domain_suffix: suffix.value, invert: true }],
+    coverage: [], chosen: true },
 ] as const) {
   test(`reports DNS coverage for a business matching a rule set or a domain with ${name}`, () => {
     const template = `// @sing-box-version 1.14
