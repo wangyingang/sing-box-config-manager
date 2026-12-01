@@ -652,6 +652,57 @@ test('identifies a response overwritten by a later anonymous evaluate even when 
     && steps.some(step => step.kind === 'evaluate' && step.query.rule === 2 && step.available)));
 });
 
+function queryThenRejectOutcomes(evaluateDomain: string | string[], rejectDomain: string | string[]) {
+  const template = '// @sing-box-version 1.14\n' + JSON.stringify({
+    dns: {
+      servers: [{ type: 'udp', tag: 'chosen', server: '192.0.2.53' }],
+      rules: [
+        { domain: evaluateDomain, action: 'evaluate', server: 'chosen', tag: 'first' },
+        { domain: rejectDomain, action: 'reject' },
+      ],
+    },
+  });
+  const expansion = expandTemplate({ ...ecsInput, template });
+  const exported = expansion.exportConfig();
+  assert.ok(exported.ok, JSON.stringify(exported.diagnostics));
+  const report = expansion.analyzeDns();
+  assert.equal(report.status, 'analyzed');
+  const afterQuery = new Set<string>();
+  const withoutQuery = new Set<string>();
+  for (const { steps, outcome } of report.branches()) {
+    const query = steps.find(step => step.kind === 'evaluate');
+    if (query) assert.deepEqual(query.query, { rule: 0, server: 'chosen', tag: 'first' });
+    if (outcome.kind === 'reject') assert.equal(outcome.rule, 1);
+    if (outcome.kind === 'default') assert.equal(outcome.server, 'chosen');
+    (query ? afterQuery : withoutQuery).add(outcome.kind);
+  }
+  return { afterQuery, withoutQuery };
+}
+
+test('returns to the default DNS server after evaluating a different exact domain from the rejection', () => {
+  const { afterQuery, withoutQuery } = queryThenRejectOutcomes('a.example', 'b.example');
+  assert.deepEqual(afterQuery, new Set(['default']));
+  assert.deepEqual(withoutQuery, new Set(['reject', 'default']));
+});
+
+test('rejects the same exact domain after evaluating it', () => {
+  const { afterQuery, withoutQuery } = queryThenRejectOutcomes('a.example', 'a.example');
+  assert.deepEqual(afterQuery, new Set(['reject']));
+  assert.deepEqual(withoutQuery, new Set(['default']));
+});
+
+test('keeps both DNS outcomes after evaluating a partially overlapping exact-domain list', () => {
+  const { afterQuery, withoutQuery } = queryThenRejectOutcomes(['a.example', 'b.example'], ['b.example', 'c.example']);
+  assert.deepEqual(afterQuery, new Set(['reject', 'default']));
+  assert.deepEqual(withoutQuery, new Set(['reject', 'default']));
+});
+
+test('always rejects after evaluating a subset of the rejected exact domains', () => {
+  const { afterQuery, withoutQuery } = queryThenRejectOutcomes('a.example', ['a.example', 'b.example']);
+  assert.deepEqual(afterQuery, new Set(['reject']));
+  assert.deepEqual(withoutQuery, new Set(['reject', 'default']));
+});
+
 test('skips an impossible branch when two DNS rules test the same predicate', () => {
   const template = ecsTemplate.replace(
     '      { "action": "evaluate", "server": "dns-proxy", "tag": "first-answer"',

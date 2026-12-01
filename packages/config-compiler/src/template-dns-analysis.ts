@@ -69,8 +69,10 @@ type Responses = ReadonlyMap<string | null, TemplateDnsQuery>;
 // Each alternative is a conjunction of factors. The predicate matches if any alternative matches.
 type Alternatives = readonly (readonly string[])[];
 type Trace = { previous?: Trace } & (
-  | { step: Extract<TemplateDnsStep, { kind: 'match' }>; alternatives: Alternatives; missedDomains?: readonly string[] }
-  | { step: Extract<TemplateDnsStep, { kind: 'evaluate' }>; alternatives?: never; missedDomains?: never }
+  | { step: Extract<TemplateDnsStep, { kind: 'match' }>; alternatives: Alternatives;
+      /** A hit restricts the request to these exact domains. A miss rules them out. */
+      domains?: readonly string[] }
+  | { step: Extract<TemplateDnsStep, { kind: 'evaluate' }>; alternatives?: never }
 );
 type Walk = { rule: number; responses: Responses; trace?: Trace };
 
@@ -161,13 +163,20 @@ function knownMatch(alternatives: Alternatives, exactDomains: readonly string[] 
     if (!previous) continue;
     if (prior.step.matched) {
       if (previous.every(a => alternatives.some(b => implies(a, b)))) return true;
+      // All request-domain tests along this branch refer to the same original DNS question.
+      if (remainingDomains && prior.domains) {
+        if (prior.domains.every(domain => remainingDomains.has(domain))) return true;
+        const matchedDomains = new Set(prior.domains);
+        for (const domain of remainingDomains) if (!matchedDomains.has(domain)) remainingDomains.delete(domain);
+        if (!remainingDomains.size) return false;
+      }
     } else {
       // Missing an OR means every alternative missed, including the independently known ones.
       possible = possible.filter(a => !previous.some(b => implies(a, b)));
       if (!possible.length) return false;
       // Keep domain lists intact in the factors so guarded rules can still use the same predicate.
-      if (remainingDomains && prior.missedDomains) {
-        for (const domain of prior.missedDomains) remainingDomains.delete(domain);
+      if (remainingDomains && prior.domains) {
+        for (const domain of prior.domains) remainingDomains.delete(domain);
         if (!remainingDomains.size) return false;
       }
     }
@@ -355,9 +364,9 @@ function* walkDnsRules(
       const missedDomains = entry.errors.length && coverage !== true
         ? [...coverage.values()].filter(domain => domain !== undefined) : exactDomains;
       pending.push({ ...next, trace: {
-        previous: trace, alternatives, missedDomains, step: { kind: 'match', rule, predicate, matched: false },
+        previous: trace, alternatives, domains: missedDomains, step: { kind: 'match', rule, predicate, matched: false },
       } });
-      trace = { previous: trace, alternatives, step: { kind: 'match', rule, predicate, matched: true } };
+      trace = { previous: trace, alternatives, domains: exactDomains, step: { kind: 'match', rule, predicate, matched: true } };
     }
     if (entry.errors.length) {
       yield branch({ kind: 'invalid-rule', rule, diagnostics: entry.errors }, trace);
