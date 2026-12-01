@@ -213,6 +213,22 @@ test('rewrites case-variant native references without changing their field spell
   assert.deepEqual(config.route.rules[1].rule_set, [tag]);
 });
 
+test('leaves differently spelled declaration containers to the target Schema', () => {
+  const template = fixedAliases().replaceAll('"rule_set"', '"RULE_SET"');
+  const config = exported({ template, platform, target: { ...target, schema: true } });
+  assert.deepEqual(config.route.RULE_SET.map((set: { tag: string }) => set.tag), ['github-first', 'github-second']);
+  assert.equal(config.route.rules[0].RULE_SET, 'github-first');
+  assert.deepEqual(config.route.rules[1].RULE_SET, ['github-second']);
+});
+
+test('does not merge aliases with distinct effective initial paths even when the option is uppercase', () => {
+  const template = fixedAliases().replaceAll('"update_interval": "3h"', '"INITIAL_PATH": "{tag}.srs", "update_interval": "3h"');
+  const config = exported({ template, platform, target: { ...target, schema: true } });
+  assert.deepEqual(config.route.rule_set.map((set: { tag: string }) => set.tag), ['github-first', 'github-second']);
+  assert.equal(config.route.rules[0].rule_set, 'github-first');
+  assert.deepEqual(config.route.rules[1].rule_set, ['github-second']);
+});
+
 test('fixed Route rules still report both declaration sources when one tag points to different URLs', () => {
   const template = fixedAliases({ secondTag: 'github-first', secondUrl: 'https://rules.example/stable/other.srs' });
   const expansion = expandTemplate({ template, platform, target });

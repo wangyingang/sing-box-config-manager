@@ -38,30 +38,39 @@ function nativeOptionKey(owner: Obj, name: string): string {
   return matched;
 }
 
+function hasCanonicalDeclarationPath(config: Obj): boolean {
+  const route = config.route;
+  return object(route) && Array.isArray(route.rule_set)
+    && nativeOptionKey(config, 'route') === 'route' && nativeOptionKey(route, 'rule_set') === 'rule_set';
+}
+
 /** Known native consumers only. A matching tag in another field carries no reference semantics. */
 function templateRuleSetReferences(config: Obj, inactive: ReadonlySet<string> = new Set()): TemplateReference[] {
+  // Only broaden reference lookup when the native declaration block is one we expand.
+  // Otherwise, leave case-variant configuration to the target Schema as before.
+  const useNativeKeys = hasCanonicalDeclarationPath(config);
+  const optionKey = (owner: Obj, name: string) => useNativeKeys ? nativeOptionKey(owner, name) : name;
   function ruleReferences(rule: Json, path: Path, section: 'dns' | 'route'): TemplateReference[] {
     if (!object(rule)) return [];
-    if (rule[nativeOptionKey(rule, 'type')] === 'logical') {
-      const key = nativeOptionKey(rule, 'rules');
+    if (rule[optionKey(rule, 'type')] === 'logical') {
+      const key = optionKey(rule, 'rules');
       const children = rule[key];
       return Array.isArray(children)
         ? children.flatMap((child, index) => ruleReferences(child, [...path, key, index], section)) : [];
     }
-    const matchResponse = rule[nativeOptionKey(rule, 'match_response')];
+    const matchResponse = rule[optionKey(rule, 'match_response')];
     const response = matchResponse === true || typeof matchResponse === 'string' && matchResponse !== '';
     const usage = section === 'route' ? 'route'
-      : rule[nativeOptionKey(rule, 'rule_set_ip_cidr_match_source')] === true ? 'dns-source' : response ? 'dns-response' : 'dns-query';
-    return collectReferences(rule, nativeOptionKey(rule, 'rule_set'), path, usage);
+      : rule[optionKey(rule, 'rule_set_ip_cidr_match_source')] === true ? 'dns-source' : response ? 'dns-response' : 'dns-query';
+    return collectReferences(rule, optionKey(rule, 'rule_set'), path, usage);
   }
 
   const references: TemplateReference[] = [];
   for (const section of ['dns', 'route'] as const) {
-    // Declaration expansion is anchored at route.rule_set, not a differently spelled Route section.
-    const sectionKey = section === 'route' ? section : nativeOptionKey(config, section);
+    const sectionKey = optionKey(config, section);
     const options = config[sectionKey];
     if (!object(options)) continue;
-    const rulesKey = nativeOptionKey(options, 'rules');
+    const rulesKey = optionKey(options, 'rules');
     const rules = options[rulesKey];
     if (!Array.isArray(rules)) continue;
     for (const [index, rule] of rules.entries()) {
@@ -69,13 +78,13 @@ function templateRuleSetReferences(config: Obj, inactive: ReadonlySet<string> = 
       if (!inactive.has(pointer(path))) references.push(...ruleReferences(rule, path, section));
     }
   }
-  const inboundsKey = nativeOptionKey(config, 'inbounds');
+  const inboundsKey = optionKey(config, 'inbounds');
   const inbounds = config[inboundsKey];
   if (Array.isArray(inbounds)) {
     for (const [index, inbound] of inbounds.entries()) {
-      if (!object(inbound) || inbound[nativeOptionKey(inbound, 'type')] !== 'tun') continue;
+      if (!object(inbound) || inbound[optionKey(inbound, 'type')] !== 'tun') continue;
       for (const field of ['route_address_set', 'route_exclude_address_set']) {
-        references.push(...collectReferences(inbound, nativeOptionKey(inbound, field), [inboundsKey, index], 'tun-address'));
+        references.push(...collectReferences(inbound, optionKey(inbound, field), [inboundsKey, index], 'tun-address'));
       }
     }
   }
@@ -134,14 +143,17 @@ function containsDestinationIP(rules: Json | undefined): boolean {
 function effectiveContent(definition: Obj, tag: string): Obj {
   const { tag: _tag, ...effective } = definition;
   const fields = definition.type === 'remote' ? ['url', 'initial_path'] : definition.type === 'local' ? ['path'] : [];
-  for (const field of fields) {
+  for (const name of fields) {
+    const field = nativeOptionKey(definition, name);
     const value = definition[field];
     if (typeof value === 'string') effective[field] = value.replaceAll('{tag}', () => tag);
   }
   return effective;
 }
 
-function hasBinaryFormat({ format, url }: Obj): boolean {
+function hasBinaryFormat(definition: Obj): boolean {
+  const format = definition[nativeOptionKey(definition, 'format')];
+  const url = definition.url;
   if (format !== undefined) return format === 'binary';
   if (typeof url !== 'string') return false;
   try {
@@ -166,6 +178,7 @@ export function resolveTemplateRuleSets(
   report: (diagnostic: Diagnostic, business?: TemplateBusinessRuleSource) => void,
 ) {
   const definitions = templateDeclarations(config);
+  const canMergeAliases = hasCanonicalDeclarationPath(config);
   const byTag = new Map<string, Declaration[]>();
   const byUrl = new Map<string, Declaration[]>();
   const byId = new Map<string, { entry: TemplatePublicRuleSet; index: number }>();
@@ -215,7 +228,8 @@ export function resolveTemplateRuleSets(
       const url = effective.type === 'remote' && effective.format !== 'source' && typeof effective.url === 'string'
         ? effective.url : undefined;
       const signature = isJson(effective) ? canonical([effective, platformSet, requiredFields]) : undefined;
-      const srsSignature = url && signature !== undefined && hasBinaryFormat(definition)
+      const srsSignature = canMergeAliases && url && signature !== undefined && hasBinaryFormat(definition)
+        && ['type', 'tag', 'url'].every(name => nativeOptionKey(definition, name) === name)
         ? canonical([{ ...effective, format: 'binary' }, requiredFields]) : undefined;
       register({
         definition, tag, url, signature, srsSignature, containsDestinationIP: inlineIP, domainOnly, platforms,
