@@ -119,9 +119,11 @@ function indexResources(config: Obj, templateOutboundCount: number, ruleSetOrigi
           report({ severity: 'error', code: 'USER_OUTBOUND_TYPE_INVALID', path: pointer([...path, 'type']),
             message: '用户出站必须是代理节点或代理组' });
         }
-        if (typeof definition.server_port === 'number' && !Number.isFinite(definition.server_port)) {
+        const port = definition.server_port;
+        if (definition.type === 'socks' && port !== undefined
+          && (typeof port !== 'number' || !Number.isInteger(port) || port < 0 || port > 65_535)) {
           report({ severity: 'error', code: 'OUTBOUND_SERVER_PORT_INVALID', path: pointer([...path, 'server_port']),
-            message: '代理节点的 server_port 必须是有限数值' });
+            message: 'SOCKS 节点的 server_port 必须是 0 至 65535 的整数' });
         }
       }
       const effectiveTag = tag || (indexedSections.has(String(section[0])) ? String(index) : '');

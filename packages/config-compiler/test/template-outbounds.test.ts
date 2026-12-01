@@ -39,12 +39,14 @@ test('keeps an invalid SOCKS port in preview and exports only JSON accepted by t
     platform: 'macos-standalone', target,
   } satisfies TemplateExpansionInput;
   const proxy = node('proxy');
-  const invalidProxy = { ...proxy, server_port: NaN };
-  const draft = expandTemplate({ ...input, userOutbounds: [invalidProxy] });
-  assert.deepEqual(draft.preview.outbounds[1], invalidProxy);
-  assert.ok(draft.diagnostics.some(d => d.severity === 'error' && d.path === '/outbounds/1/server_port'),
-    JSON.stringify(draft.diagnostics));
-  assert.equal(draft.exportConfig().ok, false);
+  for (const server_port of [NaN, Infinity, null, '1080', -1, 1.1, 65_536]) {
+    const invalidProxy = { ...proxy, server_port };
+    const draft = expandTemplate({ ...input, userOutbounds: [invalidProxy] });
+    assert.deepEqual(draft.preview.outbounds[1], invalidProxy);
+    assert.ok(draft.diagnostics.some(d => d.severity === 'error' && d.path === '/outbounds/1/server_port'),
+      JSON.stringify(draft.diagnostics));
+    assert.equal(draft.exportConfig().ok, false);
+  }
 
   const exported = expandTemplate({ ...input, userOutbounds: [proxy] }).exportConfig();
   assert.ok(exported.ok, JSON.stringify(exported.diagnostics));
