@@ -26,3 +26,6 @@ export type {
 } from './template-expansion.js';
 export type { TemplateOutboundInputs, TemplateOutboundPreview, TemplateOutboundSelectionPreview } from './template-outbounds.js';
 export type { TemplateBusiness, TemplateBusinessDomain, TemplateBusinessRuleSource } from './template-businesses.js';
+export type {
+  TemplateDnsAnalysis, TemplateDnsBranch, TemplateDnsOutcome, TemplateDnsPredicate, TemplateDnsQuery, TemplateDnsStep,
+} from './template-dns-analysis.js';

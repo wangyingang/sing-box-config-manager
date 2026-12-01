@@ -122,6 +122,28 @@ const businesses: TemplateBusiness[] = [{
 - DNS 业务指定服务器时，可在 `businesses[].dns.action` 设置 `removeClientSubnet: true` 移除请求自带的 ECS。省略或设为 `false` 时，预览和导出省略 `remove_client_subnet`。这个选择独立于本次是否生成 ECS 二次查询。
 - `inspectTemplate` 会报告固定 ECS 网段的字段路径和行列。用户出站和新增 DNS 服务器也不能通过域名解析设置提供固定网段。移除二次查询后，其他保留规则若仍引用已移除的响应，Compiler 会在引用位置报告错误并阻止导出。标记和查询顺序参见[模板作者指南](docs/template-authoring.md#ecs-的两条标记怎样配合)。
 
+### 按需推演 DNS 规则
+
+调用 `expansion.analyzeDns()` 检查本次展开后的 DNS 规则。无需传入查询样本。报告中的 `rules` 按最终 DNS 顺序排列，并保留模板位置或业务来源。
+
+```ts
+const report = expansion.analyzeDns();
+if (report.status === 'analyzed') {
+  for (const { steps, outcome } of report.branches()) {
+    if (outcome.kind !== 'respond') continue;
+    const respond = report.rules[outcome.rule];
+    const evaluate = report.rules[outcome.query.rule];
+    const skipped = report.rules.slice(outcome.skipsFrom);
+    console.log({ steps, respond, evaluate, skipped });
+  }
+}
+```
+
+- `steps` 记录分支的假设，包括原生条件是否匹配、哪条 `evaluate` 得到了可用响应。响应条件会指向对应查询的规则、服务器和 tag。是否匹配取决于请求、响应和规则集内容，检查不会发起 DNS 查询或下载规则集。
+- `outcome.query` 指出 `respond` 返回哪次查询的响应。索引从 0 开始，`skipsFrom` 指向终结动作后第一个跳过的位置。模板只检查响应存在时，`NXDOMAIN` 等 RCODE 也可返回。
+- 命中错误规则时，`invalid-rule` 提供原诊断。命中推演尚未支持的动作或并行选项时，`unsupported` 标明能推演到的最后一条规则。两种情况下，未命中分支继续检查。没有有效模板预览时，`status: 'unavailable'` 提供展开诊断。
+- 每次调用 `branches()` 都从第一条分支开始，调用方可逐条读取。分支较多时，可暂停迭代并在之后继续。DNS 推演独立于 Route 和导出校验。
+
 ## 从配置选择到完整配置
 
 **Base Template（基础模板）** 提供公共资源、平台 DNS 差异和策略预设。**节点修订（NodeRevision）** 保存某个代理服务器的一版连接信息；Recipe 引用该修订，并为它分配出站 tag，即配置内引用该出站的标识；这个引用称为 **Node Binding（节点绑定）**。
