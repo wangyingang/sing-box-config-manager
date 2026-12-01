@@ -11,6 +11,7 @@ type DependencyTarget = { to: TemplateResource; path: string; tag: string };
 type ResolveDependency = DependencyTarget & { kind: 'resolve'; subject?: string };
 type OutboundLink = DependencyTarget & { kind: 'detour' | 'member' };
 type Dependency = ResolveDependency | OutboundLink;
+type DependencyGraph = Map<TemplateResource, Dependency[]>;
 
 const remoteDnsTypes = new Set(['udp', 'tcp', 'tls', 'https', 'quic', 'h3']);
 
@@ -102,7 +103,7 @@ export function validateDnsDependencies(
     }
   }
 
-  const graph = new Map<TemplateResource, Dependency[]>();
+  const graph: DependencyGraph = new Map();
   const directResolvers = new Map<TemplateResource, ResolveDependency>();
   const unresolvedDetours: { link: OutboundLink; subject: string }[] = [];
   for (const [tag, outbound] of outbounds) {
@@ -139,7 +140,7 @@ export function validateDnsDependencies(
       }
     }
   }
-  const startup = new Map<TemplateResource, Dependency[]>();
+  const startup: DependencyGraph = new Map();
   for (const [serverTag, server] of dnsServers) {
     const dependencies: Dependency[] = [];
     graph.set(server, dependencies);
@@ -180,17 +181,17 @@ export function validateDnsDependencies(
     }
   }
   const reported = new Set<string>();
-  visitCycles(graph, cycle => reportRuntimeCycle(cycle, diagnostic => {
+  visitRuntimeCycles(graph, contextualGroups, cycle => reportRuntimeCycle(cycle, diagnostic => {
     const key = JSON.stringify([diagnostic.path, diagnostic.message]);
     if (!reported.has(key)) {
       reported.add(key);
       report(diagnostic);
     }
-  }), contextualGroups);
+  }));
 }
 
 function resourcesReachingDirectResolver(
-  graph: Map<TemplateResource, Dependency[]>, directOutbounds: Iterable<TemplateResource>,
+  graph: DependencyGraph, directOutbounds: Iterable<TemplateResource>,
 ) {
   const parents = new Map<TemplateResource, TemplateResource[]>();
   for (const [group, edges] of graph) {
@@ -209,7 +210,7 @@ function resourcesReachingDirectResolver(
 }
 
 function forwardDomain(
-  outbound: TemplateResource, subject: string, graph: Map<TemplateResource, Dependency[]>,
+  outbound: TemplateResource, subject: string, graph: DependencyGraph,
   directResolvers: Map<TemplateResource, ResolveDependency>, withDirectResolver: Set<TemplateResource>,
   contextualGroups: Set<TemplateResource['path']>,
 ) {
@@ -262,8 +263,64 @@ function reportRuntimeCycle(cycle: Step[], report: Report) {
     message: `DNS 依赖循环${choices.length ? `（${choices.join('，')}时）` : ''}：${description}` });
 }
 
+function visitRuntimeCycles(
+  graph: DependencyGraph, contextualGroups: ReadonlySet<TemplateResource['path']>, onCycle: (cycle: Step[]) => void,
+) {
+  if (!contextualGroups.size) {
+    visitCycles(graph, onCycle);
+    return;
+  }
+
+  // Selections on paths entering a component cannot constrain the existence of a cycle inside it.
+  for (const component of cyclicComponents(graph)) {
+    const members = new Set(component);
+    const internal: DependencyGraph = new Map();
+    const seen = new Set<TemplateResource['path']>();
+    const repeated = new Set<TemplateResource['path']>();
+    for (const resource of component) {
+      internal.set(resource, (graph.get(resource) ?? []).filter(edge => members.has(edge.to)));
+      if (!contextualGroups.has(resource.path)) continue;
+      if (seen.has(resource.path)) repeated.add(resource.path);
+      seen.add(resource.path);
+    }
+    visitCycles(internal, onCycle, repeated);
+  }
+}
+
+function cyclicComponents(graph: DependencyGraph): TemplateResource[][] {
+  const components: TemplateResource[][] = [];
+  const visited = new Set<TemplateResource>();
+  const active = new Map<TemplateResource, number>();
+  const stack: TemplateResource[] = [];
+
+  // Tarjan's algorithm finds strongly connected components before enumerating group selections.
+  function visit(from: TemplateResource): number {
+    const index = visited.size;
+    visited.add(from);
+    active.set(from, index);
+    stack.push(from);
+
+    let low = index;
+    for (const { to } of graph.get(from) ?? []) {
+      const reachable = visited.has(to) ? active.get(to) : visit(to);
+      if (reachable !== undefined) low = Math.min(low, reachable);
+    }
+    if (low === index) {
+      const component = stack.splice(stack.lastIndexOf(from));
+      for (const resource of component) active.delete(resource);
+      if (component.length > 1 || graph.get(from)?.some(edge => edge.to === from)) components.push(component);
+    }
+    return low;
+  }
+
+  for (const resource of graph.keys()) {
+    if (!visited.has(resource)) visit(resource);
+  }
+  return components;
+}
+
 function visitCycles(
-  graph: Map<TemplateResource, Dependency[]>, onCycle: (cycle: Step[]) => void,
+  graph: DependencyGraph, onCycle: (cycle: Step[]) => void,
   contextualGroups: ReadonlySet<TemplateResource['path']> = new Set(),
 ) {
   const active = new Map<TemplateResource, number>();
