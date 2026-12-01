@@ -124,10 +124,11 @@ export function resolveTemplateRuleSets(
   template: TemplateInspection,
   platform: TargetPlatform,
   inactive: Set<string>,
-  { catalog, userInlineRuleSets, businesses }: {
+  { catalog, userInlineRuleSets, businesses, httpClientSelections }: {
     catalog: readonly TemplatePublicRuleSet[];
     userInlineRuleSets: readonly UserInlineRuleSet[];
     businesses: readonly TemplateBusiness[];
+    httpClientSelections: Readonly<Record<string, string>>;
   },
   report: (diagnostic: Diagnostic, business?: TemplateBusinessRuleSource) => void,
 ) {
@@ -273,7 +274,7 @@ export function resolveTemplateRuleSets(
         const declaration = applicable?.find(candidate => used.has(candidate)) ?? applicable?.[0]
           ?? templates?.[0] ?? generated.get(entry.url)
           ?? { definition: { type: 'remote', tag: entry.tag, format: 'binary', url: entry.url },
-            tag: entry.tag, path: pointer(['publicRuleSets', catalogIndex, 'tag']), origin: { catalogIndex } };
+            tag: entry.tag, url: entry.url, path: pointer(['publicRuleSets', catalogIndex, 'tag']), origin: { catalogIndex } };
         if (insertion && 'catalogIndex' in declaration.origin) generated.set(entry.url, declaration);
         use(declaration, { tag: declaration.tag, usage, path },
           source, entry, !!insertion);
@@ -284,10 +285,52 @@ export function resolveTemplateRuleSets(
   }
 
   const retainedByTag = new Map<string, { path: string; refs: Set<string> }>();
-  const retainedTemplate = new Map<number, number[]>();
+  const retainedTemplate = new Map<number, { tagIndex: number; client?: string }[]>();
   const retainedUsers = new Set<number>();
   const output: Obj[] = [];
   const origins: RuleSetOrigins[number][] = [];
+  const httpClientReferences = new Map<string, Json>();
+  const defaultClient = object(config.route) ? config.route.default_http_client : undefined;
+  const hasClient = objects(config.http_clients).some(client => typeof client.tag === 'string' && client.tag.trim());
+  function selectHttpClient({ definition, tag, url, origin }: Declaration): string | undefined {
+    if (definition.type !== 'remote' || 'userInlineIndex' in origin) return;
+    const path = 'index' in origin ? `/route/rule_set/${origin.index}/http_client`
+      : `/publicRuleSets/${origin.catalogIndex}/url`;
+    const locked = definition.http_client;
+    if (locked !== undefined && locked !== '') httpClientReferences.set(path, locked);
+    if (!url) return;
+    let selection: string | undefined;
+    const selectionPath = pointer(['ruleSetHttpClientSelections', url]);
+    if (Object.hasOwn(httpClientSelections, url)) {
+      selection = httpClientSelections[url];
+      if (typeof selection !== 'string' || !selection.trim()) {
+        report({ severity: 'error', code: 'REFERENCE_TYPE_INVALID', path: selectionPath,
+          message: 'HTTP 客户端选择需要非空的字符串 tag' });
+        return;
+      }
+    }
+    if (locked !== undefined && locked !== '') {
+      if (selection !== undefined && locked !== selection) {
+        const client = typeof locked === 'string' ? JSON.stringify(locked) : '内联 HTTP 客户端';
+        report({ severity: 'error', code: 'RULE_SET_HTTP_CLIENT_CONFLICT', path,
+          message: `规则集 ${JSON.stringify(tag)} 原选 ${JSON.stringify(selection)}，模板指定 ${client}。确认采用模板设置后清除原选择` });
+      }
+      return;
+    }
+    if (selection === undefined && (defaultClient === undefined || defaultClient === '') && catalogByUrl.has(url)) {
+      const instruction = hasClient ? '请选择本配置中的 HTTP 客户端' : '请先创建 HTTP 客户端，再为此规则集选择它';
+      report({ severity: 'error', code: 'RULE_SET_HTTP_CLIENT_REQUIRED', path,
+        message: `规则集 ${JSON.stringify(tag)} 缺少下载客户端。${instruction}` });
+    }
+    if (selection !== undefined) httpClientReferences.set(selectionPath, selection);
+    return selection;
+  }
+
+  function addDeclaration(definition: Obj, origin: RuleSetOrigins[number], selection?: string) {
+    output.push(selection === undefined ? definition : { ...definition, http_client: selection });
+    origins.push(origin);
+  }
+
   for (const [declaration, refs] of used) {
     const first = retainedByTag.get(declaration.tag);
     if (first) {
@@ -297,7 +340,7 @@ export function resolveTemplateRuleSets(
     if ('index' in declaration.origin) {
       const { index, tagIndex } = declaration.origin;
       const retained = retainedTemplate.get(index) ?? [];
-      if (tagIndex !== undefined) retained.push(tagIndex);
+      retained.push({ tagIndex: tagIndex ?? 0, client: selectHttpClient(declaration) });
       retainedTemplate.set(index, retained);
     } else if ('userInlineIndex' in declaration.origin) {
       retainedUsers.add(declaration.origin.userInlineIndex);
@@ -310,28 +353,35 @@ export function resolveTemplateRuleSets(
       continue;
     }
     if (Array.isArray(definition.tag)) {
-      const tagIndices = retainedTags.sort((a, b) => a - b);
       const original = definition.tag;
-      output.push({ ...definition, tag: tagIndices.map(i => original[i]) });
-      origins.push({ index, tagIndices });
+      // A tag pattern may resolve to a different public URL for each native tag.
+      const groups: { client?: string; tagIndices: number[] }[] = [];
+      for (const { tagIndex, client } of retainedTags.sort((a, b) => a.tagIndex - b.tagIndex)) {
+        let group = groups.at(-1);
+        if (!group || group.client !== client) {
+          group = { client, tagIndices: [] };
+          groups.push(group);
+        }
+        group.tagIndices.push(tagIndex);
+      }
+      for (const { client, tagIndices } of groups) {
+        addDeclaration({ ...definition, tag: tagIndices.map(i => original[i]) }, { index, tagIndices }, client);
+      }
     } else {
-      output.push(definition);
-      origins.push({ index });
+      addDeclaration(definition, { index }, retainedTags[0].client);
     }
   }
   for (const { definition, userInlineIndex } of userInlineRuleSets) {
     if (!retainedUsers.has(userInlineIndex)) continue;
-    output.push(definition);
-    origins.push({ userInlineIndex });
+    addDeclaration(definition, { userInlineIndex });
   }
-  for (const { definition, origin } of generated.values()) {
-    output.push(definition);
-    origins.push(origin);
+  for (const declaration of generated.values()) {
+    addDeclaration(declaration.definition, declaration.origin, selectHttpClient(declaration));
   }
   if (object(config.route) && (Array.isArray(config.route.rule_set) || output.length)) {
     if (config.route.rule_set === undefined || Array.isArray(config.route.rule_set)) config.route.rule_set = output;
     else report({ severity: 'error', code: 'TEMPLATE_RULE_SETS_INVALID', path: '/route/rule_set',
       message: '模板的 route.rule_set 必须是数组才能加入公共规则集' });
   }
-  return { businessTags, origins };
+  return { businessTags, origins, httpClientReferences };
 }
