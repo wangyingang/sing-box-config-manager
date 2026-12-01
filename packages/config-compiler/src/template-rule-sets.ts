@@ -27,11 +27,13 @@ function collectReferences(value: Json | undefined, path: Path, usage: RuleSetUs
     ? [{ tag, path: pointer([...path, index]), usage }] : []);
 }
 
-// Read the effective native option while retaining the template's spelling for diagnostics.
+// Match known option names case-insensitively and keep the template's spelling for diagnostics.
 function nativeOption(options: Obj, name: string) {
+  // Both flags are needed for Unicode simple case folding of the known option name.
+  const alias = new RegExp(`^${name}$`, 'iu');
   let match: [string, Json] | undefined;
   for (const entry of Object.entries(options)) {
-    if (entry[0].toLowerCase() === name) match = entry;
+    if (alias.test(entry[0])) match = entry;
   }
   return match;
 }
@@ -57,21 +59,24 @@ export function templateRuleSetReferences(config: Obj, inactive: ReadonlySet<str
 
   const references: Reference[] = [];
   for (const section of ['dns', 'route'] as const) {
-    const options = config[section];
-    if (!object(options) || !Array.isArray(options.rules)) continue;
-    for (const [index, rule] of options.rules.entries()) {
-      const path = [section, 'rules', index];
+    const [sectionKey, options] = nativeOption(config, section) ?? [];
+    if (sectionKey === undefined || !object(options)) continue;
+    const [rulesKey, rules] = nativeOption(options, 'rules') ?? [];
+    if (rulesKey === undefined || !Array.isArray(rules)) continue;
+    for (const [index, rule] of rules.entries()) {
+      const path = [sectionKey, rulesKey, index];
       if (!inactive.has(pointer(path))) references.push(...ruleReferences(rule, path, section));
     }
   }
-  if (Array.isArray(config.inbounds)) {
-    for (const [index, inbound] of config.inbounds.entries()) {
+  const [inboundsKey, inbounds] = nativeOption(config, 'inbounds') ?? [];
+  if (inboundsKey !== undefined && Array.isArray(inbounds)) {
+    for (const [index, inbound] of inbounds.entries()) {
       if (!object(inbound) || nativeOption(inbound, 'type')?.[1] !== 'tun') continue;
       for (const field of ['route_address_set', 'route_exclude_address_set']) {
         const reference = nativeOption(inbound, field);
         if (!reference) continue;
         const [key, value] = reference;
-        references.push(...collectReferences(value, ['inbounds', index, key], 'tun-address'));
+        references.push(...collectReferences(value, [inboundsKey, index, key], 'tun-address'));
       }
     }
   }
