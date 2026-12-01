@@ -24,3 +24,4 @@ export { expandTemplate } from './template-expansion.js';
 export type {
   TemplateExpansion, TemplateExpansionDiagnostic, TemplateExpansionInput, TemplateExportResult, TemplateRulePreview,
 } from './template-expansion.js';
+export type { TemplateOutboundInputs, TemplateOutboundPreview, TemplateOutboundSelectionPreview } from './template-outbounds.js';

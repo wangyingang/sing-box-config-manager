@@ -63,6 +63,28 @@ const result = expansion.exportConfig();
 - `settings.logLevel` 有值时只覆盖 `log.level`。省略该值时跟随模板默认值。配置中的设备证书路径保留原样。
 - 校验错误阻止导出。Schema 诊断的 `path` 指向候选 JSON，存在原文对应位置时同时提供行列。
 
+### 加入出站和填写必选出口
+
+对 [macOS 独立版的示例模板](docs/template-authoring.md#一份模板从原文到结果)，可以传入以下出站输入：
+
+```ts
+const expansion = expandTemplate({
+  template: jsonc,
+  platform: 'macos-standalone',
+  target: { version: '1.14.4', schema: schemaDocument },
+  userOutbounds: [
+    { type: 'socks', tag: 'jms-s1', server: '192.0.2.7', server_port: 1080 },
+  ],
+  outboundMemberAppends: { auto: ['jms-s1'] },
+  outboundSelections: { 'model-egress': 'jms-s1' },
+});
+```
+
+- `userOutbounds` 接受带本地 tag 的当前节点参数和完整代理组，按数组顺序追加到模板出站之后。节点参数更新后，沿用本地 tag 即可保留原组成员和出口选择。
+- `outboundMemberAppends` 以模板组 tag 为键，按给定顺序追加成员并去重，保留模板成员顺序和默认选择。
+- `outboundSelections` 以 `@require-outbound` 的名字为键。同名的生效引用共用一次显式选择。可从 `preview.requiredOutbounds` 查看选择及各处原文位置，尚未选择时 `selectedTag` 为 `null`。选择后，在 Route 规则预览中可看到实际出口 tag。
+- `preview.outbounds` 提供展开后的有序出站定义，包含输入的连接参数。`preview.defaultOutbound` 提供 `route.final` 或首个配置出站的实际 tag，两者都未设置时为 `null`。组可通往直连时，诊断显示一条具体路径，其他校验通过后仍可导出。
+
 ## 从配置选择到完整配置
 
 **Base Template（基础模板）** 提供公共资源、平台 DNS 差异和策略预设。**节点修订（NodeRevision）** 保存某个代理服务器的一版连接信息；Recipe 引用该修订，并为它分配出站 tag，即配置内引用该出站的标识；这个引用称为 **Node Binding（节点绑定）**。

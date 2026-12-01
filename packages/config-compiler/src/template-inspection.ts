@@ -106,28 +106,29 @@ const SERVICES_WITHOUT_OUTBOUND_DETOUR = new Set([
   'api', 'derp', 'hysteria-realm', 'oom-killer', 'resolved', 'ssm-api', 'usbip-server',
 ]);
 
-function outboundReferenceField(root: Node, path: JSONPath, owner: Node | undefined): boolean {
+export function isOutboundReferenceField(
+  path: JSONPath, type: unknown, action: unknown, inboundType: unknown,
+): boolean {
   if (path.includes('#')) return false;
   const field = pointer(path.map(part => typeof part === 'number' ? '#' : part));
   if (field === '/route/rules/#/outbound') {
-    const action = textProperty(owner, 'action');
     return !action || action === 'route' || action === 'bypass';
   }
-  if (field === '/outbounds/#/default') return textProperty(owner, 'type') === 'selector';
+  if (field === '/outbounds/#/default') return type === 'selector';
   if (field === '/dns/servers/#/detour') {
-    return !DNS_SERVERS_WITHOUT_DETOUR.has(textProperty(owner, 'type') ?? '');
+    return !DNS_SERVERS_WITHOUT_DETOUR.has(typeof type === 'string' ? type : '');
   }
   if (field === '/outbounds/#/detour') {
-    return !OUTBOUNDS_WITHOUT_DETOUR.has(textProperty(owner, 'type') ?? '');
+    return !OUTBOUNDS_WITHOUT_DETOUR.has(typeof type === 'string' ? type : '');
   }
-  if (field === '/endpoints/#/detour') return textProperty(owner, 'type') !== 'openvpn-server';
+  if (field === '/endpoints/#/detour') return type !== 'openvpn-server';
   if (field === '/services/#/detour') {
-    return !SERVICES_WITHOUT_OUTBOUND_DETOUR.has(textProperty(owner, 'type') ?? '');
+    return !SERVICES_WITHOUT_OUTBOUND_DETOUR.has(typeof type === 'string' ? type : '');
   }
   const namedHandshake = path.length === 5 && path[0] === 'inbounds' && typeof path[1] === 'number'
     && path[2] === 'handshake_for_server_name' && typeof path[3] === 'string' && path[4] === 'detour';
   if (namedHandshake || field === '/inbounds/#/handshake/detour') {
-    return textProperty(findNodeAtLocation(root, path.slice(0, 2)), 'type') === 'shadowtls';
+    return inboundType === 'shadowtls';
   }
   return OUTBOUND_REFERENCE_FIELDS.has(field);
 }
@@ -284,7 +285,11 @@ export function readTemplate(source: string): TemplateInspectionResult &
       }
       case '@require-outbound': {
         const value = property?.children?.[1];
-        const valid = isPropertyKey && outboundReferenceField(root, targetPath, owner);
+        const inboundType = targetPath[0] === 'inbounds'
+          ? textProperty(findNodeAtLocation(root, targetPath.slice(0, 2)), 'type')
+          : undefined;
+        const valid = isPropertyKey && isOutboundReferenceField(targetPath,
+          textProperty(owner, 'type'), textProperty(owner, 'action'), inboundType);
         const location = claim(marker, path, valid);
         if (!location || !owner || !target) break;
         if (argument || value?.type !== 'string' || !value.value.trim()) {
@@ -302,8 +307,15 @@ export function readTemplate(source: string): TemplateInspectionResult &
     for (const [index, outbound] of (outbounds.children ?? []).entries()) {
       const type = groupType(outbound);
       if (!type) continue;
-      proxyGroups.push({ tag: textProperty(outbound, 'tag') || null, type, appendMembers: appendableGroups.has(outbound),
-        location: locate(`/outbounds/${index}`, outbound.offset) });
+      const tag = textProperty(outbound, 'tag') || null;
+      const appendMembers = appendableGroups.has(outbound);
+      const path = `/outbounds/${index}`;
+      const members = findNodeAtLocation(outbound, ['outbounds']);
+      if (!appendMembers && (!members || members.type === 'array' && !members.children?.length)) {
+        error('GROUP_EMPTY', path + '/outbounds', members?.offset ?? outbound.offset,
+          `封闭模板代理组 ${JSON.stringify(tag ?? String(index))} 不能为空`);
+      }
+      proxyGroups.push({ tag, type, appendMembers, location: locate(path, outbound.offset) });
     }
   }
 
