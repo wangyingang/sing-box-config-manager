@@ -735,6 +735,76 @@ test('can continue reading outcomes past a long prefix of conditional rules', ()
   assert.deepEqual(branches.at(-1)?.outcome, { kind: 'default', server: null });
 });
 
+function expandDnsRuleList(field: string, allowedField = field) {
+  return expandTemplate({
+    template: `// @sing-box-version 1.14
+{ "dns": { "${field}": [
+  { "domain": "docs.example", "action": "reject" }
+] } }`,
+    platform: 'macos-standalone',
+    target: { version: '1.14.4', schema: { properties: { dns: {
+      properties: { [allowedField]: { type: 'array' } }, required: [allowedField], additionalProperties: false,
+    } } } },
+  });
+}
+
+for (const field of ['rules', 'RULES', 'Rule\u017f']) {
+  test(`previews and analyzes dns.${field} when the target Schema accepts that spelling`, () => {
+    const expansion = expandDnsRuleList(field);
+    const exported = expansion.exportConfig();
+    assert.ok(exported.ok, JSON.stringify(exported.diagnostics));
+    assert.deepEqual(JSON.parse(exported.value.json).dns, {
+      [field]: [{ domain: 'docs.example', action: 'reject' }],
+    });
+    assert.deepEqual(expansion.preview.dns, [{
+      conditions: { domain: 'docs.example' }, action: { action: 'reject' },
+      source: { kind: 'template', location: { path: `/dns/${field}/0`, line: 3, column: 3 } },
+    }]);
+
+    const report = expansion.analyzeDns();
+    assert.equal(report.status, 'analyzed');
+    const step = { kind: 'match', rule: 0, predicate: { kind: 'native', conditions: { domain: 'docs.example' } } };
+    assert.deepEqual([...report.branches()], [
+      { steps: [{ ...step, matched: true }], outcome: { kind: 'reject', rule: 0, method: 'default', skipsFrom: 1 } },
+      { steps: [{ ...step, matched: false }], outcome: { kind: 'default', server: null } },
+    ]);
+  });
+}
+
+test('blocks export of dns.RULES when the target Schema only accepts dns.rules', () => {
+  const exported = expandDnsRuleList('RULES', 'rules').exportConfig();
+  assert.equal(exported.ok, false);
+  assert.ok(exported.diagnostics.some(d => d.code === 'SCHEMA_INVALID' && d.path === '/dns/RULES'));
+});
+
+test('locates a Schema error in dns.RULES after filtering an earlier template rule', () => {
+  const expansion = expandTemplate({
+    template: `// @sing-box-version 1.14
+{ "dns": { "RULES": [
+  // @platforms ios
+  { "domain": "ios.example", "action": "reject" },
+  { "domain": "docs.example", "action": "reject", "method": "unknown" }
+] } }`,
+    platform: 'macos-standalone',
+    target: { version: '1.14.4', schema: {
+      properties: { dns: { properties: { RULES: { items: { properties: { method: { const: 'default' } } } } } } },
+    } },
+  });
+  const exported = expansion.exportConfig();
+  assert.equal(exported.ok, false);
+  const error = exported.diagnostics.find(d => d.code === 'SCHEMA_INVALID' && d.path === '/dns/RULES/0/method');
+  assert.ok(error);
+  assert.equal(error.line, 5);
+  assert.deepEqual(expansion.preview.dns.map(rule => rule.source), [
+    { kind: 'template', location: { path: '/dns/RULES/1', line: 5, column: 3 } },
+  ]);
+  const report = expansion.analyzeDns();
+  assert.equal(report.status, 'analyzed');
+  assert.deepEqual([...report.branches()].map(branch => branch.outcome), [
+    { kind: 'invalid-rule', rule: 0, diagnostics: [error] }, { kind: 'default', server: null },
+  ]);
+});
+
 test('binds DNS option aliases accepted by a permissive target Schema', () => {
   const report = expandTemplate({
     ...ecsInput,

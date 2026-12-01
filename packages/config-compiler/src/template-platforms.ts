@@ -1,4 +1,4 @@
-import { findNodeAtLocation, getNodePath, type Node } from 'jsonc-parser';
+import { getNodePath, type Node } from 'jsonc-parser';
 import type { TemplateInspection } from './template-inspection.js';
 import { nativeRuleOption, pointer, type TemplateDiagnostic, type TemplateLocation } from './template-jsonc.js';
 import { TARGET_PLATFORMS, type TargetPlatform } from './target-platform.js';
@@ -43,8 +43,9 @@ export function ruleFieldPlatforms(field: string): readonly TargetPlatform[] | u
 }
 
 export function templatePlatformDiagnostics(
-  root: Node, template: TemplateInspection, locate: (path: string, offset: number) => TemplateLocation,
-  platforms: readonly TargetPlatform[] = TARGET_PLATFORMS, inactiveRules?: ReadonlySet<string>,
+  ruleArrays: Record<'dns' | 'route', Node | undefined>, template: TemplateInspection,
+  locate: (path: string, offset: number) => TemplateLocation, platforms: readonly TargetPlatform[] = TARGET_PLATFORMS,
+  inactiveRules?: ReadonlySet<string>,
 ): TemplateDiagnostic[] {
   const diagnostics: TemplateDiagnostic[] = [];
   const restrictions = new Map(template.platformRestrictions.map(({ location, platforms }) => [location.path, platforms]));
@@ -82,9 +83,9 @@ export function templatePlatformDiagnostics(
     }
   }
 
-  for (const section of ['dns', 'route'] as const) {
-    for (const [index, rule] of (findNodeAtLocation(root, [section, 'rules'])?.children ?? []).entries()) {
-      const path = `/${section}/rules/${index}`;
+  for (const array of Object.values(ruleArrays)) {
+    for (const rule of array?.children ?? []) {
+      const path = pointer(getNodePath(rule));
       if (inactiveRules?.has(path)) continue;
       const paired = ecsRules && (path === ecsRules.evaluate.path || path === ecsRules.respond.path);
       const active = applicable.filter(platform => applies(path, platform)

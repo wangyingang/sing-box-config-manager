@@ -3,7 +3,7 @@ import { businessRuleSource, type TemplateBusiness, type TemplateBusinessRuleSou
 import { isDomainOnlyInlineRuleSet, isInlineRuleSetType, type UserInlineRuleSet } from './template-inline-rule-sets.js';
 import type { TemplateExpansionDiagnostic, TemplateRulePreview } from './template-expansion.js';
 import type { TemplateInspection } from './template-inspection.js';
-import { pointer } from './template-jsonc.js';
+import { nativeOptionName, pointer } from './template-jsonc.js';
 import type { TargetPlatform } from './target-platform.js';
 import type { Diagnostic, Json, Obj } from './types.js';
 
@@ -32,18 +32,20 @@ function collectReferences(owner: Obj, field: string, path: Path, usage: RuleSet
 
 function nativeOptionKey(owner: Obj, name: string): string {
   // Match the last spelling using Unicode simple case folding.
-  const alias = new RegExp(`^${name}$`, 'iu');
   let matched = name;
   for (const key of Object.keys(owner)) {
-    if (alias.test(key)) matched = key;
+    if (nativeOptionName(key) === name) matched = key;
   }
   return matched;
 }
 
-function hasCanonicalDeclarationPath(config: Obj): boolean {
-  const route = config.route;
-  return object(route) && Array.isArray(route.rule_set)
-    && nativeOptionKey(config, 'route') === 'route' && nativeOptionKey(route, 'rule_set') === 'rule_set';
+function declarationContainer(config: Obj): 'absent' | 'canonical' | 'passthrough' {
+  const section = nativeOptionKey(config, 'route');
+  const route = config[section];
+  if (!object(route)) return 'absent';
+  const field = nativeOptionKey(route, 'rule_set');
+  if (!Object.hasOwn(route, field)) return 'absent';
+  return section === 'route' && field === 'rule_set' && Array.isArray(route[field]) ? 'canonical' : 'passthrough';
 }
 
 function exactOptionKey(_owner: Obj, name: string): string {
@@ -69,19 +71,22 @@ function ruleReferences(
 
 /** Known native consumers only. A matching tag in another field carries no reference semantics. */
 function templateRuleSetReferences(config: Obj, inactive: ReadonlySet<string> = new Set()): TemplateReference[] {
-  // Only broaden reference lookup when the native declaration block is one we expand.
-  const optionKey = hasCanonicalDeclarationPath(config) ? nativeOptionKey : exactOptionKey;
+  const container = declarationContainer(config);
+  const optionKey = container === 'canonical' ? nativeOptionKey : exactOptionKey;
   const references: TemplateReference[] = [];
   for (const section of ['dns', 'route'] as const) {
     const sectionKey = optionKey(config, section);
     const options = config[sectionKey];
     if (!object(options)) continue;
-    const rulesKey = optionKey(options, 'rules');
+    // Select the effective DNS list before deciding which references the Compiler manages.
+    const rulesKey = section === 'dns' ? nativeOptionKey(options, 'rules') : optionKey(options, 'rules');
+    if (container === 'passthrough' && rulesKey !== 'rules') continue;
+    const ruleOptionKey = section === 'dns' && container === 'absent' ? nativeOptionKey : optionKey;
     const rules = options[rulesKey];
     if (!Array.isArray(rules)) continue;
     for (const [index, rule] of rules.entries()) {
       const path = [sectionKey, rulesKey, index];
-      if (!inactive.has(pointer(path))) references.push(...ruleReferences(rule, path, section, optionKey));
+      if (!inactive.has(pointer(path))) references.push(...ruleReferences(rule, path, section, ruleOptionKey));
     }
   }
   const inboundsKey = optionKey(config, 'inbounds');
@@ -205,7 +210,7 @@ export function resolveTemplateRuleSets(
   report: (diagnostic: Diagnostic, business?: TemplateBusinessRuleSource) => void,
 ) {
   const definitions = templateDeclarations(config);
-  const canMergeAliases = hasCanonicalDeclarationPath(config);
+  const canMergeAliases = declarationContainer(config) === 'canonical';
   const byTag = new Map<string, Declaration[]>();
   const byUrl = new Map<string, Declaration[]>();
   const byId = new Map<string, { entry: TemplatePublicRuleSet; index: number }>();

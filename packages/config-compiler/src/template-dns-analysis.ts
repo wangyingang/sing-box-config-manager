@@ -172,9 +172,8 @@ function knownMatch(alternatives: Alternatives, exactDomains: readonly string[] 
   }
 }
 
-function ruleErrors(rule: TemplateRulePreview, index: number, diagnostics: readonly TemplateExpansionDiagnostic[]) {
+function ruleErrors(rule: TemplateRulePreview, finalPath: string, diagnostics: readonly TemplateExpansionDiagnostic[]) {
   const source = rule.source;
-  const finalPath = `/dns/rules/${index}`;
   return diagnostics.filter(diagnostic => {
     if (diagnostic.severity !== 'error') return false;
     const path = diagnostic.code === 'SCHEMA_INVALID' ? finalPath
@@ -306,8 +305,8 @@ function finishRule(rule: number, entry: DnsRule, responses: Responses): Templat
 }
 
 export function analyzeTemplateDns(
-  dns: Json | undefined, rules: readonly TemplateRulePreview[], diagnostics: readonly TemplateExpansionDiagnostic[],
-  ruleSets: { declarations: Json | undefined; conflicts: RuleSetConflicts },
+  dns: Json | undefined, rules: readonly TemplateRulePreview[], rulesPath: string,
+  diagnostics: readonly TemplateExpansionDiagnostic[], ruleSets: { declarations: Json | undefined; conflicts: RuleSetConflicts },
 ): TemplateDnsAnalysis {
   const { declarations, conflicts } = ruleSets;
   const invalidRuleSets = ruleSetSchemaErrors(declarations, diagnostics);
@@ -316,7 +315,8 @@ export function analyzeTemplateDns(
   const entries = rules.map((rule, index): DnsRule => {
     const { race, speculative } = rule.action;
     const tags = conflicts.size || invalidRuleSets.size ? referencedRuleSetTags(rule.conditions, 'dns') : [];
-    const errors = [...ruleErrors(rule, index, diagnostics), ...ruleSetConflictDiagnostics(rule.source, tags, conflicts),
+    const errors = [...ruleErrors(rule, `${rulesPath}/${index}`, diagnostics),
+      ...ruleSetConflictDiagnostics(rule.source, tags, conflicts),
       ...new Set(tags.flatMap(tag => invalidRuleSets.get(tag) ?? []))];
     const missingPublicRuleSet = errors.some(error => error.code === 'PUBLIC_RULE_SET_UNKNOWN');
     const simpleMatch = coverageMatch(rule.conditions);

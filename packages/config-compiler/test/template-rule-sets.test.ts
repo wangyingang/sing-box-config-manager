@@ -85,6 +85,83 @@ test('retains a DNS source IP rule set through aliased logical rule fields and i
     && d.path === '/dns/RULES/0/RULES/0/Rule_Set/0' && d.line === 4));
 });
 
+for (const [description, marker] of [
+  ['unrestricted', ''],
+  ['platform-restricted', '// @platforms macos-standalone\n  '],
+]) {
+  test(`reports a missing declaration for ${description} dns.RULES rules`, () => {
+    const template = `// @sing-box-version 1.14
+{ "dns": { "RULES": [
+  ${marker}{ "rule_set": "work", "action": "reject" }
+] } }`;
+    const path = '/dns/RULES/0/rule_set';
+    const inspected = inspectTemplate(template);
+    assert.equal(inspected.ok, false);
+    assert.ok(inspected.diagnostics.some(d => d.code === 'TEMPLATE_RULE_SET_MISSING' && d.path === path));
+    const input = { template, platform, target: { ...target, schema: true } };
+    const expansion = expandTemplate(input);
+    const exported = expansion.exportConfig();
+    assert.equal(exported.ok, false);
+    const error = exported.diagnostics.find(d => d.code === 'TEMPLATE_RULE_SET_MISSING' && d.path === path);
+    assert.ok(error);
+    assert.equal(error.line, marker ? 4 : 3);
+    const report = expansion.analyzeDns();
+    assert.equal(report.status, 'analyzed');
+    assert.deepEqual([...report.branches()].map(branch => branch.outcome), [
+      { kind: 'invalid-rule', rule: 0, diagnostics: [error] }, { kind: 'default', server: null },
+    ]);
+    if (marker) {
+      const inactive = expandTemplate({ ...input, platform: 'windows' });
+      assert.deepEqual(inactive.preview.dns, []);
+      assert.equal(inactive.exportConfig().ok, true);
+    }
+  });
+}
+
+for (const [description, route] of [
+  ['absent', {}], ['canonical', { rule_set: [] }], ['passthrough', { RULE_SET: [] }],
+] as const) {
+  test(`checks only the effective DNS rule list when the declaration block is ${description}`, () => {
+    const lowercase = { rules: [{ rule_set: 'old', action: 'reject' }] };
+    const uppercase = { RULES: [{ domain: 'docs.example', action: 'reject' }] };
+    function input(dns: typeof lowercase & typeof uppercase) {
+      const template = '// @sing-box-version 1.14\n' + JSON.stringify({ dns, route });
+      const schema = { properties: { dns: { properties: { rules: true, RULES: true }, additionalProperties: false } } };
+      return { template, platform, target: { version: target.version, schema } };
+    }
+
+    const dns = { ...lowercase, ...uppercase };
+    const valid = input(dns);
+    assert.equal(inspectTemplate(valid.template).ok, true);
+    const expansion = expandTemplate(valid);
+    const exported = expansion.exportConfig();
+    assert.ok(exported.ok, JSON.stringify(exported.diagnostics));
+    assert.deepEqual(JSON.parse(exported.value.json).dns, dns);
+    assert.deepEqual(expansion.preview.dns.map(rule => rule.source.kind === 'template' && rule.source.location.path),
+      ['/dns/RULES/0']);
+    const report = expansion.analyzeDns();
+    assert.equal(report.status, 'analyzed');
+    assert.deepEqual([...report.branches()].map(branch => branch.outcome.kind), ['reject', 'default']);
+
+    const invalid = input({ ...uppercase, ...lowercase });
+    const missing = '/dns/rules/0/rule_set';
+    const inspected = inspectTemplate(invalid.template);
+    assert.ok(inspected.diagnostics.some(d => d.code === 'TEMPLATE_RULE_SET_MISSING' && d.path === missing));
+    const draft = expandTemplate(invalid);
+    assert.deepEqual(draft.preview.dns.map(rule => rule.source.kind === 'template' && rule.source.location.path),
+      ['/dns/rules/0']);
+    const rejected = draft.exportConfig();
+    assert.equal(rejected.ok, false);
+    const error = rejected.diagnostics.find(d => d.code === 'TEMPLATE_RULE_SET_MISSING' && d.path === missing);
+    assert.ok(error);
+    const rejectedReport = draft.analyzeDns();
+    assert.equal(rejectedReport.status, 'analyzed');
+    assert.deepEqual([...rejectedReport.branches()].map(branch => branch.outcome), [
+      { kind: 'invalid-rule', rule: 0, diagnostics: [error] }, { kind: 'default', server: null },
+    ]);
+  });
+}
+
 test('a fixed template rule must declare its own rule set even if a business uses that catalog tag', () => {
   const template = `// @sing-box-version 1.14
 {
@@ -284,11 +361,13 @@ test('rewrites case-variant native references without changing their field spell
 });
 
 test('leaves differently spelled declaration containers to the target Schema', () => {
-  const template = fixedAliases().replaceAll('"rule_set"', '"RULE_SET"');
+  const template = fixedAliases().replaceAll('"rule_set"', '"RULE_SET"').replace('"outbounds":',
+    '"dns": { "RULES": [{ "rule_set": "github-first", "action": "reject" }] },\n  "outbounds":');
   const config = exported({ template, platform, target: { ...target, schema: true } });
   assert.deepEqual(config.route.RULE_SET.map((set: { tag: string }) => set.tag), ['github-first', 'github-second']);
   assert.equal(config.route.rules[0].RULE_SET, 'github-first');
   assert.deepEqual(config.route.rules[1].RULE_SET, ['github-second']);
+  assert.deepEqual(config.dns.RULES, [{ rule_set: 'github-first', action: 'reject' }]);
 });
 
 test('does not merge aliases with distinct effective initial paths even when the option is uppercase', () => {

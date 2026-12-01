@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { expandTemplate } from '../src/index.js';
+import { expandTemplate, inspectTemplate } from '../src/index.js';
 import { ecsInput as input, ecsTemplate as template } from './template-ecs-fixture.js';
 
 test('uses only the current trusted subnet for the paired ECS rules in preview and export', () => {
@@ -78,6 +78,23 @@ test('a custom DNS transport header named client_subnet is preserved', () => {
   const result = expandTemplate({ ...input, template: source, settings: { ecsEnabled: false } }).exportConfig();
   assert.ok(result.ok, JSON.stringify(result.diagnostics));
   assert.deepEqual(JSON.parse(result.value.json).dns.servers[0].headers, customHeader);
+});
+
+test('rejects a fixed subnet in a case-folded DNS rule list at its original location', () => {
+  const rules = 'Rule\u017f';
+  for (const field of ['client_subnet', 'client_\u017fubnet']) {
+    const template = `// @sing-box-version 1.14
+{ "dns": { "${rules}": [
+  { "domain": "docs.example", "action": "route", "${field}": "223.5.5.0/24" }
+] } }`;
+    const inspected = inspectTemplate(template);
+    const exported = expandTemplate({ ...input, template, target: { ...input.target, schema: true } }).exportConfig();
+    for (const result of [inspected, exported]) {
+      assert.equal(result.ok, false);
+      assert.ok(result.diagnostics.some(d => d.code === 'TEMPLATE_FIXED_CLIENT_SUBNET'
+        && d.path === `/dns/${rules}/0/${field}` && d.line === 3));
+    }
+  }
 });
 
 test('rejects a fixed subnet supplied as a user outbound resolver option', () => {
