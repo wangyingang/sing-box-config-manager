@@ -3,10 +3,11 @@ import { findNodeAtLocation, getNodeValue, type Node } from 'jsonc-parser';
 import { object } from './json.js';
 import { isTargetPlatform, type TargetPlatform } from './target-platform.js';
 import { readTemplate } from './template-inspection.js';
+import { expandOutbounds, type TemplateOutboundInputs, type TemplateOutboundPreview } from './template-outbounds.js';
 import { pointer, type TemplateLocation } from './template-jsonc.js';
 import type { Diagnostic, Json, Obj } from './types.js';
 
-export interface TemplateExpansionInput {
+export interface TemplateExpansionInput extends TemplateOutboundInputs {
   template: string;
   platform: TargetPlatform;
   /** A full version and its corresponding, self-contained JSON Schema. */
@@ -26,7 +27,7 @@ export type TemplateExportResult =
   | { ok: false; diagnostics: readonly TemplateExpansionDiagnostic[] };
 
 export interface TemplateExpansion {
-  preview: { dns: readonly TemplateRulePreview[]; route: readonly TemplateRulePreview[] };
+  preview: TemplateOutboundPreview & { dns: readonly TemplateRulePreview[]; route: readonly TemplateRulePreview[] };
   diagnostics: readonly TemplateExpansionDiagnostic[];
   exportConfig(): TemplateExportResult;
 }
@@ -94,27 +95,39 @@ function previewRule(rule: Obj, section: 'dns' | 'route', location: TemplateLoca
   };
 }
 
-function locateSchemaError(path: string, root: Node, preview: TemplateExpansion['preview']): Node {
+function locateSchemaError(
+  path: string, root: Node, preview: Record<'dns' | 'route', TemplateRulePreview[]>,
+): Node | undefined {
   const templatePath = path.replace(/^\/(dns|route)\/rules\/(\d+)(?=\/|$)/, (match, section: 'dns' | 'route', index) =>
     preview[section][Number(index)]?.source.location.path ?? match);
+  const outbound = /^\/outbounds\/\d+(?=\/|$)/.exec(templatePath);
+  if (outbound && !nodeAtPointer(root, outbound[0])) return;
+  return nodeAtPointer(root, templatePath, true);
+}
+
+function nodeAtPointer(root: Node, path: string, nearest = false): Node | undefined {
   let node = root;
-  if (!templatePath) return node;
-  for (const segment of templatePath.slice(1).split('/')) {
+  if (!path) return node;
+  for (const segment of path.slice(1).split('/')) {
     const key = segment.replaceAll('~1', '/').replaceAll('~0', '~');
     const next = findNodeAtLocation(node, [node.type === 'array' ? Number(key) : key]);
-    if (!next) break;
+    if (!next) return nearest ? node : undefined;
     node = next;
   }
   return node;
 }
 
 /** Expand once for ordered rule preview and repeatable, validated JSON export. */
-export function expandTemplate({ template, platform, target, settings }: TemplateExpansionInput): TemplateExpansion {
+export function expandTemplate({ template, platform, target, settings, ...outboundInputs }: TemplateExpansionInput): TemplateExpansion {
   const parsed = readTemplate(template);
   const diagnostics: TemplateExpansionDiagnostic[] = parsed.diagnostics;
   const error = (code: string, path: string, message: string) => diagnostics.push({ severity: 'error', code, path, message });
   const preview: Record<'dns' | 'route', TemplateRulePreview[]> = { dns: [], route: [] };
-  if (!parsed.ok) return { preview, diagnostics, exportConfig: () => ({ ok: false, diagnostics }) };
+  if (!parsed.ok) return {
+    preview: { ...preview, outbounds: [], defaultOutbound: null, requiredOutbounds: [] },
+    diagnostics,
+    exportConfig: () => ({ ok: false, diagnostics }),
+  };
 
   const line = versionLine(target.version);
   if (!line) error('TARGET_VERSION_INVALID', '/target/version', '需要完整的 sing-box 版本号');
@@ -125,16 +138,12 @@ export function expandTemplate({ template, platform, target, settings }: Templat
   else if (parsed.value.platforms && !parsed.value.platforms.includes(platform)) {
     error('TEMPLATE_PLATFORM_UNSUPPORTED', '/platform', `模板不适用于目标平台 ${platform}`);
   }
-  for (const { name, references } of parsed.value.requiredOutbounds) {
-    for (const { location, platforms } of references) {
-      if (platforms === null || platforms.includes(platform)) {
-        diagnostics.push({ severity: 'error', code: 'TEMPLATE_OUTBOUND_REQUIRED', ...location,
-          message: `必选出口 ${JSON.stringify(name)} 尚未填写` });
-      }
-    }
-  }
-
   const config = getNodeValue(parsed.root) as Obj;
+  const outboundPreview = expandOutbounds(config, parsed.value, platform, outboundInputs, diagnostic => {
+    const node = nodeAtPointer(parsed.root, diagnostic.path)
+      ?? nodeAtPointer(parsed.root, diagnostic.path.slice(0, diagnostic.path.lastIndexOf('/')));
+    diagnostics.push({ ...diagnostic, ...(node && node !== parsed.root && parsed.locate(diagnostic.path, node.offset)) });
+  });
   if (settings?.logLevel !== undefined) {
     if (config.log === undefined || object(config.log)) config.log = { ...config.log, level: settings.logLevel };
     else error('TEMPLATE_LOG_INVALID', '/log', '模板的 log 必须是对象才能覆盖日志级别');
@@ -168,7 +177,7 @@ export function expandTemplate({ template, platform, target, settings }: Templat
         const path = issue.data.pointer.replace(/^#/, '') + (typeof missingKey === 'string' ? pointer([missingKey]) : '');
         const node = locateSchemaError(path, parsed.root, preview);
         // Library messages can contain input values, including credentials.
-        diagnostics.push({ severity: 'error', code: 'SCHEMA_INVALID', ...parsed.locate(path, node.offset),
+        diagnostics.push({ severity: 'error', code: 'SCHEMA_INVALID', path, ...(node && parsed.locate(path, node.offset)),
           message: `${issue.code}: 不符合目标 Schema 的约束` });
       }
     } catch {
@@ -179,7 +188,7 @@ export function expandTemplate({ template, platform, target, settings }: Templat
   const allowed = !diagnostics.some(diagnostic => diagnostic.severity === 'error');
   const version = target.version;
   return {
-    preview,
+    preview: { ...preview, ...outboundPreview },
     diagnostics,
     exportConfig: () => allowed ? { ok: true, value: { json: JSON.stringify(config), version }, diagnostics } : { ok: false, diagnostics },
   };
