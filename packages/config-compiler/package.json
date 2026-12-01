@@ -21,6 +21,7 @@
   "homepage": "https://github.com/wangyingang/sing-box-config-manager#readme",
   "dependencies": {
     "ipaddr.js": "2.5.0",
+    "json-schema-library": "11.6.16",
     "jsonc-parser": "3.3.1"
   },
   "devDependencies": {

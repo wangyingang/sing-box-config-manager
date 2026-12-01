@@ -14,11 +14,37 @@ test('reads any major.minor version line and optional platforms from JSONC alone
   const restricted = inspectTemplate([
     '// Template for desktop clients',
     '// @sing-box-version 1.15',
-    '// @template-platforms macos-standalone, windows-standalone',
+    '// @template-platforms macos-standalone, windows',
     '{"log": {"level": "info",},}',
   ].join('\r\n'));
   assert.ok(restricted.ok);
-  assert.deepEqual(restricted.value.platforms, ['macos-standalone', 'windows-standalone']);
+  assert.deepEqual(restricted.value.platforms, ['macos-standalone', 'windows']);
+});
+
+test('reads the five target platforms on both platform markers', () => {
+  const result = inspectTemplate(`// @sing-box-version 1.15
+// @template-platforms windows, macos-standalone, macos-appstore, ios, android
+{ "route": { "rules": [
+  // @platforms windows macos-standalone macos-appstore ios android
+  { "action": "reject" }
+] } }`);
+  assert.ok(result.ok);
+  const platforms = ['windows', 'macos-standalone', 'macos-appstore', 'ios', 'android'];
+  assert.deepEqual(result.value.platforms, platforms);
+  assert.deepEqual(result.value.platformRestrictions[0].platforms, platforms);
+});
+
+test('locates misspelled platform values on both platform markers', () => {
+  const result = inspectTemplate(`// @sing-box-version 1.15
+// @template-platforms windows, andriod
+{ "route": { "rules": [
+  // @platforms andriod
+  { "action": "reject" }
+] } }`);
+  assert.equal(result.ok, false);
+  assert.deepEqual(result.diagnostics.map(({ path, line }) => [path, line]), [['', 2], ['/route/rules/0', 4]]);
+  assert.match(result.diagnostics[0].message, /@template-platforms.*andriod/);
+  assert.match(result.diagnostics[1].message, /@platforms.*andriod/);
 });
 
 test('discovers the editable groups, rule sets, and positions between fixed rules', () => {
@@ -79,7 +105,7 @@ test('discovers the editable groups, rule sets, and positions between fixed rule
 
 test('groups all marked outbound references by name and reports their effective platforms', () => {
   const result = inspectTemplate(`// @sing-box-version 1.15
-// @template-platforms macos-standalone ios-appstore
+// @template-platforms macos-standalone ios
 {
   "dns": { "servers": [
     { "tag": "dns-ai", "type": "https", "server": "192.0.2.53",
@@ -89,12 +115,12 @@ test('groups all marked outbound references by name and reports their effective 
   ] },
   "route": {
     "rules": [
-      // @platforms macos-standalone windows-standalone
+      // @platforms macos-standalone windows
       { "type": "logical", "mode": "and", "rules": [{ "domain_suffix": "example.net" }],
         // @require-outbound
         "outbound": "ai"
       },
-      // @platforms windows-standalone
+      // @platforms windows
       { "action": "route",
         // @require-outbound
         "outbound": "desktop-only"
@@ -109,11 +135,11 @@ test('groups all marked outbound references by name and reports their effective 
     name, status, references: references.map(({ location, platforms }) => [location.path, location.line, platforms]),
   })), [
     { name: 'ai', status: 'pending', references: [
-      ['/dns/servers/0/detour', 7, ['macos-standalone', 'ios-appstore']],
+      ['/dns/servers/0/detour', 7, ['macos-standalone', 'ios']],
       ['/route/rules/0/outbound', 15, ['macos-standalone']],
     ] },
     { name: 'desktop-only', status: 'pending', references: [['/route/rules/1/outbound', 20, []]] },
-    { name: '__proto__', status: 'pending', references: [['/route/final', 24, ['macos-standalone', 'ios-appstore']]] },
+    { name: '__proto__', status: 'pending', references: [['/route/final', 24, ['macos-standalone', 'ios']]] },
   ]);
 });
 
@@ -122,7 +148,7 @@ test('locates rule-set platform declarations and the ECS rules without applying 
 {
   "dns": { "rules": [
     { "action": "evaluate", "tag": "first", "server": "dns-direct" },
-    // @platforms ios-appstore
+    // @platforms ios
     // @with-ecs
     { "action": "evaluate", "tag": "lookup", "server": "dns-direct" },
     // @with-ecs
@@ -130,13 +156,13 @@ test('locates rule-set platform declarations and the ECS rules without applying 
     { "action": "respond", "match_response": "first" }
   ] },
   "route": { "rule_set": [
-    // @platforms ios-appstore
+    // @platforms ios
     { "type": "remote", "tag": "remote", "url": "https://example.net/set.srs" }
   ] }
 }`);
   assert.ok(result.ok, JSON.stringify(result.diagnostics));
   assert.deepEqual(result.value.platformRestrictions.map(({ location, platforms }) => [location.path, platforms]),
-    [['/dns/rules/1', ['ios-appstore']], ['/route/rule_set/0', ['ios-appstore']]]);
+    [['/dns/rules/1', ['ios']], ['/route/rule_set/0', ['ios']]]);
   assert.equal(result.value.ecsRules?.evaluate.path, '/dns/rules/1');
   assert.equal(result.value.ecsRules?.respond.path, '/dns/rules/2');
   assert.deepEqual(result.value.requiredOutbounds, []);
@@ -165,7 +191,7 @@ test('diagnoses misplaced, malformed and repeated markers at the source line', (
   const result = inspectTemplate(`// @sing-box-version 1.14
 // @sing-box-version 1.15
 {
-  // @template-platforms ios-appstore
+  // @template-platforms ios
   "dns": { "rules": [
     // @user-route-rules
     // @user-dns-rules
@@ -225,7 +251,7 @@ test('ignores marker text in string values and ordinary comments', () => {
   "log": { "note": "https://example.com/ // @user-route-rules" },
   "route": {
     "rules": [
-      // Keep this URL as documentation: https://example.com/ @platforms ios-appstore
+      // Keep this URL as documentation: https://example.com/ @platforms ios
       // @user-route-rules
     ]
   }

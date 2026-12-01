@@ -1,0 +1,186 @@
+import { compileSchema } from 'json-schema-library';
+import { findNodeAtLocation, getNodeValue, type Node } from 'jsonc-parser';
+import { object } from './json.js';
+import { isTargetPlatform, type TargetPlatform } from './target-platform.js';
+import { readTemplate } from './template-inspection.js';
+import { pointer, type TemplateLocation } from './template-jsonc.js';
+import type { Diagnostic, Json, Obj } from './types.js';
+
+export interface TemplateExpansionInput {
+  template: string;
+  platform: TargetPlatform;
+  /** A full version and its corresponding, self-contained JSON Schema. */
+  target: { version: string; schema: unknown };
+  /** Omit logLevel to follow the template, including future changes to its default. */
+  settings?: { logLevel?: string };
+}
+
+export interface TemplateExpansionDiagnostic extends Diagnostic {
+  line?: number;
+  column?: number;
+  first?: TemplateLocation;
+}
+
+export type TemplateExportResult =
+  | { ok: true; value: { json: string; version: string }; diagnostics: readonly TemplateExpansionDiagnostic[] }
+  | { ok: false; diagnostics: readonly TemplateExpansionDiagnostic[] };
+
+export interface TemplateExpansion {
+  preview: { dns: readonly TemplateRulePreview[]; route: readonly TemplateRulePreview[] };
+  diagnostics: readonly TemplateExpansionDiagnostic[];
+  exportConfig(): TemplateExportResult;
+}
+
+export interface TemplateRulePreview {
+  conditions: Obj;
+  action: Obj;
+  source: { kind: 'template'; location: TemplateLocation };
+}
+
+const actionFields = {
+  dns: new Set([
+    'action', 'race', 'server', 'tag', 'speculative', 'timeout', 'strategy', 'disable_cache', 'disable_optimistic_cache',
+    'rewrite_ttl', 'client_subnet', 'remove_client_subnet', 'method', 'no_drop', 'rcode', 'answer', 'ns', 'extra',
+  ]),
+  route: new Set([
+    'action', 'outbound', 'override_address', 'override_port', 'network_strategy', 'fallback_delay',
+    'udp_disable_domain_unmapping', 'udp_connect', 'udp_timeout', 'tls_fragment', 'tls_fragment_fallback_delay',
+    'tls_record_fragment', 'tls_spoof', 'tls_spoof_method', 'method', 'no_drop', 'sniffer', 'timeout', 'server',
+    'strategy', 'disable_cache', 'disable_optimistic_cache', 'rewrite_ttl', 'client_subnet',
+  ]),
+};
+
+const directActionFields = new Set([
+  'bind_interface', 'inet4_bind_address', 'inet6_bind_address', 'bind_address_no_port', 'protect_path',
+  'routing_mark', 'reuse_addr', 'netns', 'connect_timeout', 'tcp_fast_open', 'tcp_multi_path',
+  'disable_tcp_keep_alive', 'tcp_keep_alive', 'tcp_keep_alive_interval', 'udp_fragment', 'domain_resolver',
+  'network_type', 'fallback_network_type', 'domain_strategy',
+]);
+
+function versionLine(version: string): string | undefined {
+  const match = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.exec(version);
+  if (match && match[0] === version && !match[3]?.split('.').some(part => /^0\d+$/.test(part))) {
+    return `${match[1]}.${match[2]}`;
+  }
+}
+
+function nativeActionProperties(schema: unknown, section: 'dns' | 'route', action: Json): Obj | undefined {
+  if (!object(schema) || !object(schema.$defs)) return;
+  const definition = schema.$defs[section === 'dns' ? 'DNSRuleAction' : 'RuleAction'];
+  if (!object(definition) || !Array.isArray(definition.oneOf)) return;
+  // The sing-box Schema puts each action's flattened parameters alongside properties.action.const.
+  for (const variant of definition.oneOf) {
+    if (!object(variant) || !object(variant.properties)) continue;
+    const discriminator = variant.properties.action;
+    if (object(discriminator) && discriminator.const === action) return variant.properties;
+  }
+}
+
+function previewRule(rule: Obj, section: 'dns' | 'route', location: TemplateLocation, schema: unknown): TemplateRulePreview {
+  const action = rule.action === undefined || rule.action === '' ? 'route' : rule.action;
+  const properties = nativeActionProperties(schema, section, action);
+  const direct = section === 'route' && action === 'direct';
+  function isAction(key: string): boolean {
+    // A default Route rule consumes network_type as a match before reading the direct action.
+    if (direct && key === 'network_type' && rule.type !== 'logical') return false;
+    return actionFields[section].has(key) || (direct && directActionFields.has(key))
+      || (properties !== undefined && Object.hasOwn(properties, key));
+  }
+  const entries = Object.entries(structuredClone(rule));
+  return {
+    conditions: Object.fromEntries(entries.filter(([key]) => !isAction(key))),
+    action: { ...Object.fromEntries(entries.filter(([key]) => isAction(key))), action },
+    source: { kind: 'template', location },
+  };
+}
+
+function locateSchemaError(path: string, root: Node, preview: TemplateExpansion['preview']): Node {
+  const templatePath = path.replace(/^\/(dns|route)\/rules\/(\d+)(?=\/|$)/, (match, section: 'dns' | 'route', index) =>
+    preview[section][Number(index)]?.source.location.path ?? match);
+  let node = root;
+  if (!templatePath) return node;
+  for (const segment of templatePath.slice(1).split('/')) {
+    const key = segment.replaceAll('~1', '/').replaceAll('~0', '~');
+    const next = findNodeAtLocation(node, [node.type === 'array' ? Number(key) : key]);
+    if (!next) break;
+    node = next;
+  }
+  return node;
+}
+
+/** Expand once for ordered rule preview and repeatable, validated JSON export. */
+export function expandTemplate({ template, platform, target, settings }: TemplateExpansionInput): TemplateExpansion {
+  const parsed = readTemplate(template);
+  const diagnostics: TemplateExpansionDiagnostic[] = parsed.diagnostics;
+  const error = (code: string, path: string, message: string) => diagnostics.push({ severity: 'error', code, path, message });
+  const preview: Record<'dns' | 'route', TemplateRulePreview[]> = { dns: [], route: [] };
+  if (!parsed.ok) return { preview, diagnostics, exportConfig: () => ({ ok: false, diagnostics }) };
+
+  const line = versionLine(target.version);
+  if (!line) error('TARGET_VERSION_INVALID', '/target/version', '需要完整的 sing-box 版本号');
+  else if (line !== parsed.value.versionLine) {
+    error('TARGET_VERSION_MISMATCH', '/target/version', `目标版本 ${target.version} 不适用于模板版本线 ${parsed.value.versionLine}`);
+  }
+  if (!isTargetPlatform(platform)) error('TARGET_PLATFORM_INVALID', '/platform', '未知目标平台');
+  else if (parsed.value.platforms && !parsed.value.platforms.includes(platform)) {
+    error('TEMPLATE_PLATFORM_UNSUPPORTED', '/platform', `模板不适用于目标平台 ${platform}`);
+  }
+  for (const { name, references } of parsed.value.requiredOutbounds) {
+    for (const { location, platforms } of references) {
+      if (platforms === null || platforms.includes(platform)) {
+        diagnostics.push({ severity: 'error', code: 'TEMPLATE_OUTBOUND_REQUIRED', ...location,
+          message: `必选出口 ${JSON.stringify(name)} 尚未填写` });
+      }
+    }
+  }
+
+  const config = getNodeValue(parsed.root) as Obj;
+  if (settings?.logLevel !== undefined) {
+    if (config.log === undefined || object(config.log)) config.log = { ...config.log, level: settings.logLevel };
+    else error('TEMPLATE_LOG_INVALID', '/log', '模板的 log 必须是对象才能覆盖日志级别');
+  }
+
+  const platformRestrictions = new Map(parsed.value.platformRestrictions.map(({ location, platforms }) => [location.path, platforms]));
+  for (const section of ['dns', 'route'] as const) {
+    const options = config[section];
+    const rules = findNodeAtLocation(parsed.root, [section, 'rules'])?.children;
+    if (!object(options) || !Array.isArray(options.rules) || !rules) continue;
+    options.rules = options.rules.filter((rule, index) => {
+      const path = `/${section}/rules/${index}`;
+      const platforms = platformRestrictions.get(path);
+      if (platforms && !platforms.includes(platform)) return false;
+      const location = parsed.locate(path, rules[index].offset);
+      preview[section].push(object(rule) ? previewRule(rule, section, location, target.schema)
+        : { conditions: {}, action: {}, source: { kind: 'template', location } });
+      return true;
+    });
+  }
+
+  if (line === parsed.value.versionLine) {
+    try {
+      if (typeof target.schema !== 'boolean' && !object(target.schema)) throw new TypeError();
+      // Each call owns its Schema, even when different snapshots share the same $id.
+      const validator = compileSchema(target.schema, {
+        formatAssertion: 'meta-schema', throwOnInvalidSchema: true, throwOnInvalidRef: true,
+      });
+      for (const issue of validator.validate(config).errors) {
+        const missingKey = issue.code === 'required-property-error' ? issue.data.key : undefined;
+        const path = issue.data.pointer.replace(/^#/, '') + (typeof missingKey === 'string' ? pointer([missingKey]) : '');
+        const node = locateSchemaError(path, parsed.root, preview);
+        // Library messages can contain input values, including credentials.
+        diagnostics.push({ severity: 'error', code: 'SCHEMA_INVALID', ...parsed.locate(path, node.offset),
+          message: `${issue.code}: 不符合目标 Schema 的约束` });
+      }
+    } catch {
+      error('TARGET_SCHEMA_INVALID', '/target/schema', '无法使用调用方提供的 Schema 进行离线校验');
+    }
+  }
+
+  const allowed = !diagnostics.some(diagnostic => diagnostic.severity === 'error');
+  const version = target.version;
+  return {
+    preview,
+    diagnostics,
+    exportConfig: () => allowed ? { ok: true, value: { json: JSON.stringify(config), version }, diagnostics } : { ok: false, diagnostics },
+  };
+}

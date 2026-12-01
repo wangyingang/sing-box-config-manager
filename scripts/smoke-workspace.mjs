@@ -21,7 +21,7 @@ const name = '@sing-box-config-manager/config-compiler';
 try {
   await writeFile(join(temporary, 'runtime.mjs'), `
 import assert from 'node:assert/strict';
-import { compile, compileRecipe, resolveRecipe, inspectRecipeComposition, prepareRecipePublication, preparePublication, renderSubscription, validateRecipeDraft, decideRecipeEdit, decideNodeRevisionDeletion } from '${name}';
+import { compile, compileRecipe, resolveRecipe, inspectRecipeComposition, prepareRecipePublication, preparePublication, renderSubscription, validateRecipeDraft, decideRecipeEdit, decideNodeRevisionDeletion, expandTemplate, inspectTemplate, TARGET_PLATFORMS } from '${name}';
 import { createSingBoxChecker, publish, publishRecipe } from '${name}/publisher';
 const result = compile({
   template: { id: 'smoke', revision: '1', targetVersion: '1.14.4', defaults: {},
@@ -30,14 +30,29 @@ const result = compile({
   profile: 'macos-standalone', artifacts: [], params: { ecs: null }
 });
 assert.equal(result.ok, true, JSON.stringify(result.diagnostics));
+const template = '// @sing-box-version 1.15\\n// @template-platforms windows\\n{}';
+const inspected = inspectTemplate(template);
+assert.ok(inspected.ok);
+const [platform] = inspected.value.platforms;
+assert.ok(TARGET_PLATFORMS.includes(platform));
+const target = { version: '1.15.0-alpha.2', schema: { type: 'object' } };
+assert.deepEqual(expandTemplate({ template, platform, target }).exportConfig(),
+  { ok: true, value: { json: '{}', version: target.version }, diagnostics: [] });
 for (const fn of [compileRecipe, resolveRecipe, inspectRecipeComposition, prepareRecipePublication, preparePublication, renderSubscription, validateRecipeDraft, decideRecipeEdit, decideNodeRevisionDeletion, createSingBoxChecker, publish, publishRecipe]) assert.equal(typeof fn, 'function');
 `);
-  execFileSync(process.execPath, [join(temporary, 'runtime.mjs')], { cwd: web, stdio: 'inherit' });
+  execFileSync(process.execPath, ['--disallow-code-generation-from-strings', join(temporary, 'runtime.mjs')], { cwd: web, stdio: 'inherit' });
 
   await writeFile(join(temporary, 'consumer.mts'), `
 import { compile, compileRecipe, resolveRecipe, inspectRecipeComposition, prepareRecipePublication, artifactManifestSchema, ruleSubscriptionSchema, preparePublication, type RuleSubscription, type ArtifactManifest, type RecipePublicationSource, type RecipeCompileInput, type RecipeDocument, type TemplateDocument, type NodeRevision, type CompileInput, type Result, type CompiledConfig } from '${name}';
 import { createSingBoxChecker } from '${name}/publisher';
 import { validateRecipeDraft, decideRecipeEdit, decideNodeRevisionDeletion, type RecipeEditInput, type NodeRevisionDeletionInput, type EditDecision } from '${name}';
+import { expandTemplate, inspectTemplate, TARGET_PLATFORMS, type TargetPlatform } from '${name}';
+const inspected = inspectTemplate('');
+const platform: TargetPlatform = inspected.ok && inspected.value.platforms ? inspected.value.platforms[0] : TARGET_PLATFORMS[0];
+expandTemplate({ template: '', platform, target: { version: '1.15.0', schema: {} } });
+// @ts-expect-error target platform IDs are shared with template inspection
+const invalidTargetPlatform: TargetPlatform = 'windows-standalone';
+void invalidTargetPlatform;
 const compileTyped: (input: CompileInput) => Result<CompiledConfig> = compile;
 const check: (config: CompiledConfig['config']) => Promise<void> = createSingBoxChecker('/unused');
 // This must be a type error: an untyped JS export would make the directive fail.
@@ -84,7 +99,7 @@ void [draftTyped, editTyped, deleteTyped, invalidState];
   // The Compiler owns these tools; root and Web App do not rely on hoisted dev dependencies.
   execFileSync('pnpm', ['--dir', compiler, 'exec', 'tsc', '-p', join(temporary, 'tsconfig.json')], { cwd: root, stdio: 'inherit' });
 
-  await writeFile(join(temporary, 'browser.mjs'), `export { compile, compileRecipe, resolveRecipe, inspectRecipeComposition, prepareRecipePublication, recipeSchema, templateSchema, nodeRevisionSchema, artifactManifestSchema, ruleSubscriptionSchema, renderSubscription, validateRecipeDraft, decideRecipeEdit, decideNodeRevisionDeletion } from '${name}';\n`);
+  await writeFile(join(temporary, 'browser.mjs'), `export { compile, compileRecipe, resolveRecipe, inspectRecipeComposition, prepareRecipePublication, recipeSchema, templateSchema, nodeRevisionSchema, artifactManifestSchema, ruleSubscriptionSchema, renderSubscription, validateRecipeDraft, decideRecipeEdit, decideNodeRevisionDeletion, expandTemplate, inspectTemplate, TARGET_PLATFORMS } from '${name}';\n`);
   execFileSync('pnpm', ['--dir', compiler, 'exec', 'esbuild', join(temporary, 'browser.mjs'), '--bundle', '--platform=browser', '--format=esm', '--log-level=error', `--outfile=${join(temporary, 'browser.bundle.mjs')}`], { cwd: root, stdio: 'inherit' });
   console.log('Workspace smoke passed: Pipeline package, Web App imports, public declarations, and browser bundle.');
 } finally {

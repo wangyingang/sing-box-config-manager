@@ -135,7 +135,9 @@ pnpm --dir packages/config-compiler build
 
 Compiler 同时提供已解析编译输入 `CompileInput` 和 Recipe 入口。接口用法见 [Compiler README](packages/config-compiler/README.md)，五份静态迁移映射及发布边界见[样本迁移记录](packages/config-compiler/README.md#五份样本迁移与-recipe-发布)。
 
-`pnpm build` 生成浏览器兼容的核心 bundle 和 Node 发布适配器。Schema 校验代码由固定 Schema 预生成，运行时无需 `new Function`。尚未实现 Web 页面、HTTP 订阅端点或线上部署。
+`inspectTemplate` 和 `expandTemplate` 提供原生 JSONC 模板读取、规则预览和配置导出，共用 `TargetPlatform`。JSONC 入口解释调用方交入的 Schema，Recipe 入口使用从固定 Schema 预生成的校验代码。两种校验运行时均无需 `new Function`。[JSONC 入口用法](packages/config-compiler/README.md#预览并导出-jsonc-模板)
+
+`pnpm build` 生成浏览器兼容的核心 bundle 和 Node 发布适配器。尚未实现 Web 页面、HTTP 订阅端点或线上部署。
 
 ## 设计与证据
 

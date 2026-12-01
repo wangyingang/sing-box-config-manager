@@ -19,3 +19,8 @@ export type {
   TemplatePlatformRestriction, TemplateProxyGroup, TemplateRequiredOutbound, TemplateRuleInsertion,
 } from './template-inspection.js';
 export type { TemplateDiagnostic, TemplateLocation } from './template-jsonc.js';
+export { TARGET_PLATFORMS, type TargetPlatform } from './target-platform.js';
+export { expandTemplate } from './template-expansion.js';
+export type {
+  TemplateExpansion, TemplateExpansionDiagnostic, TemplateExpansionInput, TemplateExportResult, TemplateRulePreview,
+} from './template-expansion.js';

@@ -1,4 +1,5 @@
 import { findNodeAtLocation, findNodeAtOffset, getNodePath, type JSONPath, type Node } from 'jsonc-parser';
+import { isTargetPlatform, type TargetPlatform } from './target-platform.js';
 import { parseTemplateJsonc, pointer, type TemplateDiagnostic, type TemplateDirective, type TemplateLocation } from './template-jsonc.js';
 
 export interface TemplateProxyGroup {
@@ -22,13 +23,13 @@ export interface TemplateRuleInsertion {
 
 export interface TemplatePlatformRestriction {
   location: TemplateLocation;
-  platforms: string[];
+  platforms: TargetPlatform[];
 }
 
 export interface TemplateOutboundReference {
   location: TemplateLocation;
   /** Effective platforms. Null means unrestricted and an empty list means never active. */
-  platforms: string[] | null;
+  platforms: TargetPlatform[] | null;
 }
 
 export interface TemplateRequiredOutbound {
@@ -40,7 +41,7 @@ export interface TemplateRequiredOutbound {
 export interface TemplateInspection {
   versionLine: string;
   /** Null means the template is available on any target platform. */
-  platforms: string[] | null;
+  platforms: TargetPlatform[] | null;
   proxyGroups: TemplateProxyGroup[];
   inlineRuleSets: TemplateInlineRuleSet[];
   dnsRules: TemplateRuleInsertion | null;
@@ -54,14 +55,7 @@ export type TemplateInspectionResult =
   | { ok: true; value: TemplateInspection; diagnostics: TemplateDiagnostic[] }
   | { ok: false; diagnostics: TemplateDiagnostic[] };
 
-function platformList(argument: string): string[] | undefined {
-  if (!/^[a-z0-9]+(?:-[a-z0-9]+)*(?:(?:\s*,\s*|\s+)[a-z0-9]+(?:-[a-z0-9]+)*)*$/.test(argument)) {
-    return;
-  }
-  return [...new Set(argument.split(/[\s,]+/))];
-}
-
-function intersectPlatforms(platforms: string[] | null, restricted?: string[]): string[] | null {
+function intersectPlatforms(platforms: TargetPlatform[] | null, restricted?: TargetPlatform[]): TargetPlatform[] | null {
   return platforms && restricted ? restricted.filter(platform => platforms.includes(platform)) : restricted ?? platforms;
 }
 
@@ -140,12 +134,31 @@ function outboundReferenceField(root: Node, path: JSONPath, owner: Node | undefi
 
 /** Read a template's declarations and open input positions from native sing-box JSONC. */
 export function inspectTemplate(source: string): TemplateInspectionResult {
+  const result = readTemplate(source);
+  if (!result.ok) return result;
+  return { ok: true, value: result.value, diagnostics: result.diagnostics };
+}
+
+export function readTemplate(source: string): TemplateInspectionResult &
+  ({ ok: true; root: Node; locate: (path: string, offset: number) => TemplateLocation } | { ok: false }) {
   const { root, directives, diagnostics, locate, error } = parseTemplateJsonc(source);
   if (!root || diagnostics.length) return { ok: false, diagnostics };
 
   let versionDeclared = false;
   let versionLine: string | undefined;
-  let platforms: string[] | null = null;
+  let platforms: TargetPlatform[] | null = null;
+  function readPlatforms({ name, argument, offset }: TemplateDirective, path: string): TargetPlatform[] {
+    if (!/^[^\s,]+(?:(?:\s*,\s*|\s+)[^\s,]+)*$/.test(argument)) {
+      error('TEMPLATE_MARKER_ARGUMENT', path, offset, `${name} 需要以空白或逗号分隔的一个或多个平台 ID`);
+      return [];
+    }
+    const declared: TargetPlatform[] = [];
+    for (const value of new Set(argument.split(/[\s,]+/))) {
+      if (isTargetPlatform(value)) declared.push(value);
+      else error('TEMPLATE_MARKER_ARGUMENT', path, offset, `${name} 包含未知平台 ${JSON.stringify(value)}`);
+    }
+    return declared;
+  }
   const claimed = new Map<string, TemplateLocation>();
   function claim(marker: TemplateDirective, path: string, validPosition: boolean, scope = path) {
     if (!marker.standalone || !validPosition) {
@@ -182,9 +195,7 @@ export function inspectTemplate(source: string): TemplateInspectionResult {
         if (/^(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(argument)) versionLine = argument;
         else error('TEMPLATE_MARKER_ARGUMENT', '', offset, `${name} 需要 major.minor 版本线`);
       } else {
-        const declared = platformList(argument);
-        if (declared) platforms = declared;
-        else error('TEMPLATE_MARKER_ARGUMENT', '', offset, `${name} 需要一个或多个平台 ID`);
+        platforms = readPlatforms(marker, '');
       }
       continue;
     }
@@ -254,12 +265,7 @@ export function inspectTemplate(source: string): TemplateInspectionResult {
           && (parent === dnsRules || parent === routeRules || parent === ruleSets);
         const location = claim(marker, path, valid);
         if (!location || !target) break;
-        const declared = platformList(argument);
-        if (!declared) {
-          error('TEMPLATE_MARKER_ARGUMENT', path, offset, `${name} 需要一个或多个平台 ID`);
-          break;
-        }
-        platformRestrictions.set(target, { location, platforms: declared });
+        platformRestrictions.set(target, { location, platforms: readPlatforms(marker, path) });
         break;
       }
       case '@with-ecs': {
@@ -354,5 +360,5 @@ export function inspectTemplate(source: string): TemplateInspectionResult {
   return { ok: true, value: { versionLine, platforms, proxyGroups, inlineRuleSets,
     dnsRules: insertions.dns, routeRules: insertions.route, platformRestrictions: [...platformRestrictions.values()],
     ecsRules: evaluate && respond ? { evaluate: evaluate.location, respond: respond.location } : null,
-    requiredOutbounds: [...requiredOutbounds.values()] }, diagnostics };
+    requiredOutbounds: [...requiredOutbounds.values()] }, diagnostics, root, locate };
 }
