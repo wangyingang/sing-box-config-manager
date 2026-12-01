@@ -295,6 +295,8 @@ test('combines inline and public sets in one business and prunes unused declarat
       { id: 'work-catalog', tag: 'public-work', url: 'https://rules.example/work.srs', usage: 'domain' },
       { id: 'unused-catalog', tag: 'unused-public', url: 'https://rules.example/unused.srs', usage: 'domain' },
     ],
+    userHttpClients: [{ tag: 'downloads' }],
+    ruleSetHttpClientSelections: { 'https://rules.example/work.srs': 'downloads' },
     businesses: [{
       id: 'work',
       dns: {
@@ -314,6 +316,7 @@ test('combines inline and public sets in one business and prunes unused declarat
   assert.deepEqual(route.rules[1], { ...references, action: 'reject' });
   assert.deepEqual(expansion.preview.inlineRuleSets.map(set => set.tag), ['team-sites', ['private-destinations'], 'work-domains']);
   assert.deepEqual(route.rule_set.map((set: Obj) => set.tag), ['team-sites', ['private-destinations'], 'work-domains', 'public-work']);
+  assert.equal(route.rule_set.at(-1).http_client, 'downloads');
 });
 
 test('a fixed rule still requires its own template declaration when a user supplies the same tag', () => {

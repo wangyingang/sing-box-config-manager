@@ -164,9 +164,29 @@ const businesses: TemplateBusiness[] = [{
 }];
 ```
 
-- 模板固定规则按本地 tag 引用 `route.rule_set` 中显式声明的集合。对于从目录选用的同一稳定 SRS 地址，Compiler 复用模板本地 tag 和已有下载设置。模板没有声明时，按首个生效选择的 tag 生成一份远程声明，并沿用模板的 `route.default_http_client`。
+- 模板固定规则按本地 tag 引用 `route.rule_set` 中显式声明的集合。对于从目录选用的同一稳定 SRS 地址，Compiler 复用模板本地 tag 和已有下载设置。模板没有声明时，按首个生效选择的 tag 生成一份远程声明。
 - DNS 请求分流可以组合多个纯域名规则集和自填域名，任一项命中即可采用该业务的 DNS 动作。Route 支持 IP 集和混合集。模板 DNS 规则含 `match_response` 时，也可使用 IP 集匹配响应地址。
 - Compiler 根据生效规则和 TUN 的 `route_address_set`、`route_exclude_address_set` 引用决定保留的声明。不同声明占用同一 tag 且都被引用时，诊断列出保留两份声明的规则或业务，并阻止导出。
+
+### 为公共规则集选择下载客户端
+
+调用方为每个稳定 SRS 地址保存一次选择，再传给 `expandTemplate`。多条 DNS、Route 业务可以共用该声明：
+
+```ts
+const expansion = expandTemplate({
+  template: jsonc,
+  platform: 'macos-standalone',
+  target: { version: '1.14.4', schema: schemaDocument },
+  publicRuleSets,
+  businesses,
+  userHttpClients: [{ tag: 'downloads' }],
+  ruleSetHttpClientSelections: { 'https://rules.example/stable/github.srs': 'downloads' },
+});
+```
+
+- 模板已指定声明的 `http_client` 时沿用模板设置。若旧选择与模板指定的客户端冲突，预览仍可查看，诊断指出声明和两项选择。用户确认采用模板设置后，调用方移除对应地址的选择并重新展开。其他校验通过后即可导出。
+- 模板未指定时，使用调用方为该地址选择的客户端。没有该选择时，声明继承模板的 `route.default_http_client`。两者均缺失时，诊断提示选择已有客户端或先创建一个。
+- `userHttpClients` 接受带本地 tag 的完整 sing-box 客户端定义，按输入顺序追加到顶层 `http_clients`。即使当前没有声明引用，Compiler 也会校验并保留这些定义。
 
 ### 按本次请求生成 ECS 二次查询
 

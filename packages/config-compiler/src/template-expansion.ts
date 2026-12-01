@@ -3,6 +3,7 @@ import { compileSchema } from 'json-schema-library';
 import { findNodeAtLocation, getNodePath, getNodeValue, type Node } from 'jsonc-parser';
 import { object, objects } from './json.js';
 import { appendDnsServers, preserveImplicitDnsDefault, validateDnsDependencies } from './template-dns.js';
+import { appendHttpClients, validateHttpClients } from './template-http-clients.js';
 import { isTargetPlatform, type TargetPlatform } from './target-platform.js';
 import { expandBusinessRules, type TemplateBusiness, type TemplateBusinessRuleSource } from './template-businesses.js';
 import { isInlineRuleSetType, prepareInlineRuleSets, type TemplateInlineRuleSetInputs } from './template-inline-rule-sets.js';
@@ -29,6 +30,10 @@ export interface TemplateExpansionInput extends TemplateOutboundInputs, Template
   businesses?: readonly TemplateBusiness[];
   /** Public rule sets available for business selection, identified by stable SRS URL. */
   publicRuleSets?: readonly TemplatePublicRuleSet[];
+  /** Stable SRS URL to explicitly selected local HTTP client tag. */
+  ruleSetHttpClientSelections?: Readonly<Record<string, string>>;
+  /** Complete native HTTP client definitions, in the caller's order. */
+  userHttpClients?: readonly Obj[];
   /** Complete native DNS server definitions, in the caller's order. */
   userDnsServers?: readonly Obj[];
 }
@@ -148,6 +153,11 @@ function previewRule(rule: Obj, section: 'dns' | 'route', location: TemplateLoca
   };
 }
 
+function isAppendedResource(path: string, root: Node): boolean {
+  const resource = /^\/(?:outbounds|dns\/servers|http_clients)\/\d+(?=\/|$)/.exec(path);
+  return resource !== null && !nodeAtPointer(root, resource[0]);
+}
+
 function locateSchemaError(
   path: string, root: Node, preview: Record<'dns' | 'route', TemplateRulePreview[]>, ruleSetOrigins: RuleSetOrigins,
 ): { node?: Node; source?: TemplateBusinessRuleSource } {
@@ -164,8 +174,7 @@ function locateSchemaError(
     const mapped = ruleSetSourcePath(parts, ruleSetOrigins);
     return mapped?.[0] === 'route' ? { node: nodeAtPointer(root, pointer(mapped), true) } : {};
   }
-  const resource = /^\/(?:outbounds|dns\/servers)\/\d+(?=\/|$)/.exec(templatePath);
-  if (resource && !nodeAtPointer(root, resource[0])) return {};
+  if (isAppendedResource(templatePath, root)) return {};
   return { node: nodeAtPointer(root, templatePath, true) };
 }
 
@@ -188,7 +197,7 @@ function nodeAtPointer(root: Node, path: string, nearest = false): Node | undefi
 /** Expand once for ordered rule preview and repeatable, validated JSON export. */
 export function expandTemplate({
   template, platform, target, settings, trustedEcsSubnet, businesses = [], userDnsServers, publicRuleSets = [],
-  inlineRuleSetValues, userInlineRuleSets, ...outboundInputs
+  inlineRuleSetValues, userInlineRuleSets, ruleSetHttpClientSelections = {}, userHttpClients, ...outboundInputs
 }: TemplateExpansionInput): TemplateExpansion {
   const parsed = readTemplate(template);
   const diagnostics: TemplateExpansionDiagnostic[] = parsed.diagnostics;
@@ -239,16 +248,22 @@ export function expandTemplate({
       diagnostics.push({ ...business.insertion, ...diagnostic, business });
       return;
     }
+    if (isAppendedResource(diagnostic.path, parsed.root)) {
+      diagnostics.push(diagnostic);
+      return;
+    }
     const node = nodeAtPointer(parsed.root, diagnostic.path)
       ?? nodeAtPointer(parsed.root, diagnostic.path.slice(0, diagnostic.path.lastIndexOf('/')));
     diagnostics.push({ ...diagnostic, ...(node && node !== parsed.root && parsed.locate(diagnostic.path, node.offset)) });
   };
+  appendHttpClients(config, userHttpClients, report);
   const inlineSets = prepareInlineRuleSets(config, parsed.inlineRuleSetSlots, { inlineRuleSetValues, userInlineRuleSets }, report);
   const ruleSets = resolveTemplateRuleSets(config, parsed.value, platform, inactiveRules,
-    { catalog: publicRuleSets, userInlineRuleSets: inlineSets, businesses }, report);
+    { catalog: publicRuleSets, userInlineRuleSets: inlineSets, businesses, httpClientSelections: ruleSetHttpClientSelections }, report);
   const preserveLocalDns = appendDnsServers(config, userDnsServers, report);
   const outbounds = expandOutbounds(config, parsed.value, { platform, inactiveRules, ruleSetOrigins: ruleSets.origins }, outboundInputs, report);
   if (preserveLocalDns) preserveImplicitDnsDefault(config, outbounds.resources);
+  validateHttpClients(config, outbounds.resources, ruleSets.httpClientReferences, report);
   const businessTargets = { dns: new Set(outbounds.resources.dnsServers.keys()), route: outbounds.businessOutboundTags };
 
   // Only check references that could lose their preceding evaluate due to ECS filtering.
