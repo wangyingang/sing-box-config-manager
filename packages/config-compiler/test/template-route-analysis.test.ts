@@ -152,3 +152,56 @@ test('a rejected business condition does not become a catch-all when no matcher 
   assert.equal(report.rules[2].onMiss, 'fallback');
   assert.equal(expansion.exportConfig().ok, false);
 });
+
+test('distinct rulesets with a conflicting tag cannot prove coverage and both matches report the conflict', () => {
+  const unrelated = { id: 'other-voice', tag: voice.tag, url: 'https://rules.example/other.srs', usage: 'ip' } as const;
+  const { expansion, report } = analyze({ ...baseInput, publicRuleSets: [unrelated], businesses: [{
+    ...voiceBusiness, route: { ...voiceBusiness.route, publicRuleSets: [unrelated.id] },
+  }] });
+  assert.deepEqual(report.coverage, []);
+  assert.equal(report.rules[1].onMatch?.kind, 'invalid-rule');
+  assert.equal(report.rules[1].onMiss, 2);
+  const outcome = report.rules[2].onMatch;
+  assert.equal(outcome?.kind, 'invalid-rule');
+  assert.ok(outcome.diagnostics.some(d => d.code === 'RULE_SET_TAG_CONFLICT'
+    && d.path === '/businesses/0/route/publicRuleSets' && d.business?.id === voiceBusiness.id));
+  assert.equal(expansion.exportConfig().ok, false);
+});
+
+test('a rule requiring both TCP and UDP cannot cover part of a business', () => {
+  const custom = `// @sing-box-version 1.14
+  { "outbounds": [{ "type": "direct", "tag": "direct" }], "route": { "rules": [
+    { "type": "logical", "mode": "and", "rules": [
+        { "network": "tcp" }, { "network": "udp" }, { "domain": "call.example" }
+      ], "action": "reject" },
+    // @user-route-rules
+  ] } }`;
+  const { expansion, report } = analyze({ ...baseInput, template: custom, businesses: [{
+    id: 'call', route: { domains: [{ value: 'call.example', match: 'domain' }], action: { type: 'route', outbound: 'direct' } },
+  }] });
+  assert.deepEqual(report.coverage, []);
+  assert.equal(report.entry, 1);
+  assert.equal(report.rules[0].onMatch, null);
+  assert.deepEqual(report.rules[1].onMatch, { kind: 'route', outbound: { tag: 'direct', type: 'direct' } });
+  assert.ok(expansion.exportConfig().ok, JSON.stringify(expansion.diagnostics));
+});
+
+test('an empty rule-set list does not add a match constraint', () => {
+  const { expansion, report } = analyze({ ...baseInput, template: template.replace(
+    '"network": "udp", "port": 443', '"rule_set": []'), businesses: [voiceBusiness] });
+  assert.equal(report.entry, 0);
+  assert.deepEqual(report.rules[0].onMatch, { kind: 'reject' });
+  assert.equal(report.rules[0].onMiss, null);
+  assert.equal(report.rules[1].onMatch, null);
+  assert.deepEqual(report.coverage.map(({ kind, by }) => ({ kind, by })), [{ kind: 'full', by: [0] }]);
+  assert.ok(expansion.exportConfig().ok, JSON.stringify(expansion.diagnostics));
+});
+
+test('an unmatched remote set can use the implicit direct outbound when none is configured', () => {
+  const noOutbounds = template.replace(/^  "outbounds".*\n/m, '')
+    .replace('"action": "route", "outbound": "ai"', '"action": "reject"');
+  const { expansion, report } = analyze({ ...baseInput, template: noOutbounds, userOutbounds: [] });
+  assert.equal(report.rules[1].onMiss, 'fallback');
+  assert.deepEqual(report.fallback, { tag: 'direct', type: 'direct' });
+  assert.ok(expansion.exportConfig().ok, JSON.stringify(expansion.diagnostics));
+});

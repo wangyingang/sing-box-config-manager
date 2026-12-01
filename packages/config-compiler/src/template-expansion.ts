@@ -339,10 +339,15 @@ export function expandTemplate({
   for (const [tag, { definition }] of outbounds.resources.outbounds) {
     if (typeof definition.type === 'string') outboundTypes.set(tag, definition.type);
   }
-  const unavailableRuleSets = new Set(objects(object(config.route) ? config.route.rule_set : undefined)
+  const route = object(config.route) ? config.route : undefined;
+  const unavailableRuleSets = new Set(objects(route?.rule_set)
     .filter(ruleSet => ruleSet.type !== 'inline' && ruleSet.type !== undefined)
     .flatMap(ruleSet => strings(ruleSet.tag)));
   const { defaultOutbound } = outbounds.preview;
+  const hasImplicitDirect = (config.route === undefined || route && (route.final === undefined || route.final === ''))
+    && (config.outbounds === undefined || Array.isArray(config.outbounds) && config.outbounds.length === 0);
+  const fallback = defaultOutbound !== null ? { tag: defaultOutbound, type: outboundTypes.get(defaultOutbound) ?? null }
+    : hasImplicitDirect ? { tag: 'direct', type: 'direct' } : null;
   return {
     preview: { ...preview, ...outbounds.preview,
       inlineRuleSets: structuredClone(objects(object(config.route) ? config.route.rule_set : undefined)
@@ -350,7 +355,7 @@ export function expandTemplate({
       dnsServers: structuredClone(objects(object(config.dns) ? config.dns.servers : undefined)) },
     diagnostics,
     analyzeRoute: () => analyzeTemplateRoute(structuredClone(routeRules), structuredClone(routeDiagnostics),
-      outboundTypes, defaultOutbound, unavailableRuleSets),
+      outboundTypes, fallback, { unavailable: unavailableRuleSets, conflicts: ruleSets.conflicts }),
     exportConfig: () => allowed ? { ok: true, value: { json: JSON.stringify(config), version }, diagnostics } : { ok: false, diagnostics },
   };
 }

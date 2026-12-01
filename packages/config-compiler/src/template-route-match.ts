@@ -2,12 +2,38 @@ import { canonical, object } from './json.js';
 import type { Json, Obj } from './types.js';
 
 export type RouteMatch = boolean
-  | { kind: 'atom'; key: string }
+  | { kind: 'atom'; field: string; key: string }
   | { kind: 'all' | 'any'; terms: readonly RouteMatch[] };
 
 const destinationFields = new Set(['domain', 'domain_suffix', 'domain_keyword', 'domain_regex', 'ip_cidr', 'ip_is_private']);
 const independentFields = new Set(['inbound', 'ip_version', 'network', 'auth_user', 'protocol', 'client', 'port',
   'source_port', 'process_name', 'process_path', 'process_path_regex', 'package_name', 'user', 'user_id']);
+
+// These match one value from the connection metadata. Contradictory conjunctions are impossible.
+const singleValueFields = new Set(['network', 'ip_version', 'port', 'source_port']);
+
+function hasConflictingValues(terms: readonly RouteMatch[]): boolean {
+  const allowed = new Map<string, Set<string>>();
+  for (const term of terms) {
+    if (typeof term === 'boolean' || term.kind === 'all') continue;
+    const alternatives = term.kind === 'any' ? term.terms : [term];
+    const first = alternatives[0];
+    if (typeof first === 'boolean' || first.kind !== 'atom' || !singleValueFields.has(first.field)) continue;
+    const keys = new Set<string>();
+    for (const alternative of alternatives) {
+      if (typeof alternative !== 'boolean' && alternative.kind === 'atom' && alternative.field === first.field) {
+        keys.add(alternative.key);
+      }
+    }
+    if (keys.size !== alternatives.length) continue;
+    const previous = allowed.get(first.field);
+    if (previous) {
+      for (const key of previous) if (!keys.has(key)) previous.delete(key);
+      if (!previous.size) return true;
+    } else allowed.set(first.field, keys);
+  }
+  return false;
+}
 
 function combine(kind: 'all' | 'any', terms: readonly RouteMatch[]): RouteMatch {
   const identity = kind === 'all';
@@ -15,29 +41,30 @@ function combine(kind: 'all' | 'any', terms: readonly RouteMatch[]): RouteMatch 
   const remaining = terms.flatMap(term => typeof term !== 'boolean' && term.kind === kind ? term.terms : [term])
     .filter(term => term !== identity);
   if (remaining.length === 0) return identity;
+  if (kind === 'all' && hasConflictingValues(remaining)) return false;
   return remaining.length === 1 ? remaining[0] : { kind, terms: remaining };
 }
 
 function atom(field: string, value: Json): RouteMatch {
-  return { kind: 'atom', key: canonical([field, value]) };
+  return { kind: 'atom', field, key: canonical([field, value]) };
 }
 
 export function routeMatch(conditions: Obj): RouteMatch {
   const { type, mode, rules, invert, rule_set: ruleSet, rule_set_ip_cidr_match_source: matchSource, ...fields } = conditions;
   const opaque = () => atom('native', conditions);
-  if (invert !== undefined && invert !== false) return opaque();
+  const inverted = invert !== undefined && invert !== false;
   if (type === 'logical' && (mode === 'or' || mode === 'and') && Array.isArray(rules) && rules.length && rules.every(object)) {
-    return combine(mode === 'or' ? 'any' : 'all', rules.map(routeMatch));
+    return inverted ? opaque() : combine(mode === 'or' ? 'any' : 'all', rules.map(routeMatch));
   }
   if (type !== undefined && type !== '' && type !== 'default') return opaque();
   if (mode !== undefined || rules !== undefined || (matchSource !== undefined && typeof matchSource !== 'boolean')) return opaque();
 
   const entries = Object.entries(fields);
-  if (ruleSet !== undefined) {
+  const tags = Array.isArray(ruleSet) ? ruleSet : ruleSet === undefined ? [] : [ruleSet];
+  if (tags.length) {
     // A rule-set can merge its own matching groups with outer conditions in sing-box.
-    if (entries.length) return opaque();
-    return combine('any', (Array.isArray(ruleSet) ? ruleSet : [ruleSet])
-      .map(tag => atom(matchSource === true ? 'source-rule-set' : 'rule-set', tag)));
+    if (entries.length || inverted) return opaque();
+    return combine('any', tags.map(tag => atom(matchSource === true ? 'source-rule-set' : 'rule-set', tag)));
   }
   if (entries.some(([field]) => !destinationFields.has(field) && !independentFields.has(field))) return opaque();
   const destination: RouteMatch[] = [];
@@ -51,7 +78,7 @@ export function routeMatch(conditions: Obj): RouteMatch {
     else independent.push(combine('any', matches));
   }
   if (destination.length) independent.push(combine('any', destination));
-  return combine('all', independent);
+  return inverted && independent.length ? opaque() : combine('all', independent);
 }
 
 /** A conservative implication test over the match conditions we can compare offline. */

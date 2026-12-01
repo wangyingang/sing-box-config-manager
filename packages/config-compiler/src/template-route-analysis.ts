@@ -2,7 +2,7 @@ import { object, strings } from './json.js';
 import type { TemplateBusinessRuleSource } from './template-businesses.js';
 import type { TemplateExpansionDiagnostic, TemplateRulePreview } from './template-expansion.js';
 import { anyRouteMatch, implies, knownOverlap, routeMatch, type RouteMatch } from './template-route-match.js';
-import type { Json } from './types.js';
+import type { Diagnostic, Json } from './types.js';
 
 export interface TemplateRouteOutbound {
   tag: string;
@@ -55,10 +55,10 @@ function ruleErrors(rule: TemplateRulePreview, index: number, diagnostics: reado
   });
 }
 
-function unavailableSets(rule: TemplateRulePreview, unavailable: ReadonlySet<string>): string[] {
+function referencedSets(rule: TemplateRulePreview): string[] {
   const result = new Set<string>();
   function visit(conditions: TemplateRulePreview['conditions']) {
-    for (const tag of strings(conditions.rule_set)) if (unavailable.has(tag)) result.add(tag);
+    for (const tag of strings(conditions.rule_set)) result.add(tag);
     if (conditions.type === 'logical' && Array.isArray(conditions.rules)) {
       for (const child of conditions.rules) if (object(child)) visit(child);
     }
@@ -95,11 +95,21 @@ function describeCoverage(rule: Rule, predecessors: readonly Rule[]): TemplateRo
 
 export function analyzeTemplateRoute(
   preview: readonly TemplateRulePreview[], diagnostics: readonly TemplateExpansionDiagnostic[],
-  outboundTypes: ReadonlyMap<string, string>, defaultOutbound: string | null, unavailable: ReadonlySet<string>,
+  outboundTypes: ReadonlyMap<string, string>, fallback: TemplateRouteOutbound | null,
+  ruleSets: { unavailable: ReadonlySet<string>; conflicts: ReadonlyMap<string, Diagnostic> },
 ): TemplateRouteAnalysis {
   const outbound = (tag: string): TemplateRouteOutbound => ({ tag, type: outboundTypes.get(tag) ?? null });
   const rules: Rule[] = preview.map((rule, index) => {
+    const tags = referencedSets(rule);
     const errors = ruleErrors(rule, index, diagnostics);
+    const { source } = rule;
+    for (const tag of tags) {
+      const conflict = ruleSets.conflicts.get(tag);
+      if (!conflict) continue;
+      errors.push(source.kind === 'business' ? { ...source.insertion, ...conflict,
+        path: `${source.path}/publicRuleSets`, business: source }
+        : { ...conflict, ...source.location });
+    }
     const action = rule.action.action ?? null;
     let outcome: TemplateRouteOutcome;
     if (errors.length) outcome = { kind: 'invalid-rule', diagnostics: errors };
@@ -107,9 +117,12 @@ export function analyzeTemplateRoute(
       outcome = { kind: 'route', outbound: outbound(rule.action.outbound) };
     } else if (action === 'reject' || action === 'hijack-dns') outcome = { kind: action };
     else outcome = { kind: 'unsupported', action, message: `命中后从该规则的 ${JSON.stringify(action)} 动作起无法继续推演` };
-    const match = errors.length && !Object.keys(rule.conditions).length
-      ? { kind: 'atom', key: `invalid-rule:${index}` } as const : routeMatch(rule.conditions);
-    return { index, step: { rule, unavailableRuleSets: unavailableSets(rule, unavailable), onMatch: outcome, onMiss: null }, match, outcome };
+    const unreliableMatch = errors.some(error => error.code === 'RULE_SET_TAG_CONFLICT' || error.code === 'PUBLIC_RULE_SET_UNKNOWN')
+      || errors.length > 0 && !Object.keys(rule.conditions).length;
+    const match = unreliableMatch
+      ? { kind: 'atom', field: 'invalid-rule', key: `invalid-rule:${index}` } as const : routeMatch(rule.conditions);
+    const step = { rule, unavailableRuleSets: tags.filter(tag => ruleSets.unavailable.has(tag)), onMatch: outcome, onMiss: null };
+    return { index, step, match, outcome };
   });
 
   const coverage: TemplateRouteCoverage[] = [];
@@ -139,6 +152,5 @@ export function analyzeTemplateRoute(
     previous = match === true ? undefined : step;
   }
   if (previous) previous.onMiss = 'fallback';
-  return { status: 'analyzed', rules: rules.map(rule => rule.step), coverage, entry,
-    fallback: defaultOutbound === null ? null : outbound(defaultOutbound) };
+  return { status: 'analyzed', rules: rules.map(rule => rule.step), coverage, entry, fallback: fallback && { ...fallback } };
 }
