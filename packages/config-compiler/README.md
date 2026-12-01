@@ -85,6 +85,12 @@ const expansion = expandTemplate({
 - `outboundSelections` 以 `@require-outbound` 的名字为键。同名的生效引用共用一次显式选择。可从 `preview.requiredOutbounds` 查看选择及各处原文位置，尚未选择时 `selectedTag` 为 `null`。选择后，在 Route 规则预览中可看到实际出口 tag。
 - `preview.outbounds` 提供展开后的有序出站定义，包含输入的连接参数。`preview.defaultOutbound` 提供 `route.final` 或首个配置出站的实际 tag，两者都未设置时为 `null`。组可通往直连时，诊断显示一条具体路径，其他校验通过后仍可导出。
 
+### 加入 DNS 服务器并检查依赖
+
+`expandTemplate` 的 `userDnsServers` 接受带本地 tag 的完整 DNS 服务器定义。Compiler 按给定顺序追加到 `dns.servers`，保留模板已有的服务器顺序、`dns.final` 和 DNS 规则。规则可按 tag 复用同一服务器。即使没有规则引用，服务器也会保留在 `preview.dnsServers` 和通过校验的导出配置中。
+
+Compiler 使用展开后的服务器解析引用、出站和组成员检查 DNS 依赖。即使默认成员 A 使用 IP 建连，只要选择 B 时会形成循环，`diagnostics` 就会返回 `DNS_DEPENDENCY_CYCLE`，列出触发的组成员、依赖路径和相应字段位置，并阻止导出。修正引用后可重新展开并直接导出。检查在内存中完成，无需发起查询或运行 sing-box。
+
 ## 从配置选择到完整配置
 
 **Base Template（基础模板）** 提供公共资源、平台 DNS 差异和策略预设。**节点修订（NodeRevision）** 保存某个代理服务器的一版连接信息；Recipe 引用该修订，并为它分配出站 tag，即配置内引用该出站的标识；这个引用称为 **Node Binding（节点绑定）**。

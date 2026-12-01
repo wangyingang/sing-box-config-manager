@@ -27,8 +27,8 @@ export interface TemplateOutboundPreview {
 
 type Path = (string | number)[];
 type Report = (diagnostic: Diagnostic) => void;
-type Resource = { definition: Obj; path: Path };
-type Edge = { tag: string; path: string };
+export type TemplateResource = { definition: Obj; path: Path };
+export type OutboundDependency = { tag: string; path: string; kind: 'member' | 'detour' };
 
 const nonProxyTypes = new Set(['block', 'bridge', 'direct', 'dns', 'openvpn-server']);
 
@@ -86,7 +86,8 @@ function appendMembers(
 
 function indexResources(config: Obj, templateOutboundCount: number, report: Report) {
   const tags = new Map<string, Path>();
-  const outbounds = new Map<string, Resource>();
+  const outbounds = new Map<string, TemplateResource>();
+  const dnsServers = new Map<string, TemplateResource>();
   const dns = object(config.dns) ? config.dns : {};
   const route = object(config.route) ? config.route : {};
   const sections: [Path, Json | undefined][] = [
@@ -126,12 +127,13 @@ function indexResources(config: Obj, templateOutboundCount: number, report: Repo
         } else tags.set(localTag, location);
       });
       if (outbound && !outbounds.has(effectiveTag)) outbounds.set(effectiveTag, resource);
+      if (section[0] === 'dns' && !dnsServers.has(effectiveTag)) dnsServers.set(effectiveTag, resource);
     });
   }
-  return { tags, outbounds };
+  return { tags, outbounds, dnsServers };
 }
 
-function groupEdges(resource: Resource, report: Report): Edge[] {
+function groupEdges(resource: TemplateResource, report: Report): OutboundDependency[] {
   const { definition, path } = resource;
   const { outbounds, tag, type } = definition;
   if (!isProxyGroup(type)) return [];
@@ -150,19 +152,19 @@ function groupEdges(resource: Resource, report: Report): Edge[] {
       message: '代理组成员必须是出站 tag 数组' });
     return [];
   }
-  const members: Edge[] = [];
+  const members: OutboundDependency[] = [];
   for (const [index, member] of outbounds.entries()) {
     const memberPath = pointer([...path, 'outbounds', index]);
     if (typeof member !== 'string' || !member.trim()) {
       report({ severity: 'error', code: 'REFERENCE_TYPE_INVALID', path: memberPath, message: '组成员必须是非空的出站 tag' });
     } else {
-      members.push({ tag: member, path: memberPath });
+      members.push({ tag: member, path: memberPath, kind: 'member' });
     }
   }
   return members;
 }
 
-function checkCycles(graph: Map<string, Edge[]>, report: Report) {
+function checkCycles(graph: Map<string, OutboundDependency[]>, report: Report) {
   const active = new Set<string>();
   const checked = new Set<string>();
   function traverse(tag: string) {
@@ -183,7 +185,7 @@ function checkCycles(graph: Map<string, Edge[]>, report: Report) {
 }
 
 function findDirectPath(
-  tag: string, groups: Map<string, Edge[]>, outbounds: Map<string, Resource>, seen = new Set<string>(),
+  tag: string, groups: Map<string, OutboundDependency[]>, outbounds: Map<string, TemplateResource>, seen = new Set<string>(),
 ): string[] | undefined {
   if (seen.has(tag)) return;
   seen.add(tag);
@@ -198,7 +200,7 @@ export function expandOutbounds(
   config: Obj, template: TemplateInspection, platform: TargetPlatform,
   { userOutbounds = [], outboundMemberAppends = {}, outboundSelections = {} }: TemplateOutboundInputs,
   report: Report,
-): TemplateOutboundPreview {
+) {
   const templateOutboundCount = Array.isArray(config.outbounds) ? config.outbounds.length : 0;
   if (userOutbounds.length) {
     if (config.outbounds === undefined || Array.isArray(config.outbounds)) {
@@ -211,7 +213,8 @@ export function expandOutbounds(
   const entries = Array.isArray(config.outbounds) ? config.outbounds : [];
   appendMembers(entries, template.proxyGroups, outboundMemberAppends, report);
 
-  const { tags, outbounds } = indexResources(config, templateOutboundCount, report);
+  const resources = indexResources(config, templateOutboundCount, report);
+  const { tags, outbounds } = resources;
   const requiredOutbounds: TemplateOutboundSelectionPreview[] = [];
   const bindings = new Map<string, string | null>();
   for (const { name, references } of template.requiredOutbounds) {
@@ -241,7 +244,7 @@ export function expandOutbounds(
       message: other ? `${JSON.stringify(tag)} 指向 ${pointer(other)}，此处需要出站` : `出站 ${JSON.stringify(tag)} 不存在` });
   }
 
-  const detours = new Map<string, Edge[]>();
+  const detours = new Map<string, OutboundDependency[]>();
   visitOutboundFields(config, inactive, (owner, key, path) => {
     const location = pointer(path);
     const binding = bindings.get(location);
@@ -262,13 +265,13 @@ export function expandOutbounds(
       const entry = Array.isArray(list) ? list[path[1]] : undefined;
       const tag = object(entry) && typeof entry.tag === 'string' && entry.tag ? entry.tag : String(path[1]);
       const edges = detours.get(tag) ?? [];
-      edges.push({ tag: value, path: location });
+      edges.push({ tag: value, path: location, kind: 'detour' });
       detours.set(tag, edges);
     }
   });
 
-  const groups = new Map<string, Edge[]>();
-  const graph = new Map<string, Edge[]>();
+  const groups = new Map<string, OutboundDependency[]>();
+  const graph = new Map<string, OutboundDependency[]>();
   for (const [tag, resource] of outbounds) {
     const members = groupEdges(resource, report);
     groups.set(tag, members);
@@ -287,9 +290,10 @@ export function expandOutbounds(
 
   const routeFinal = object(config.route) ? config.route.final : undefined;
   const firstTag = object(entries[0]) ? entries[0].tag || '0' : null;
-  return {
+  const preview: TemplateOutboundPreview = {
     outbounds: structuredClone(objects(config.outbounds)),
     defaultOutbound: typeof routeFinal === 'string' && routeFinal ? routeFinal : typeof firstTag === 'string' ? firstTag : null,
     requiredOutbounds,
   };
+  return { preview, resources, outboundDependencies: graph };
 }

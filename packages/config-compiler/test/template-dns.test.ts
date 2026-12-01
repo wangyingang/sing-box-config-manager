@@ -1,0 +1,126 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { expandTemplate, type Obj, type TemplateExpansionInput } from '../src/index.js';
+import schema14 from '../schemas/sing-box-1.14.4.json' with { type: 'json' };
+
+const template = `// @sing-box-version 1.14
+{
+  "dns": {
+    "servers": [{ "type": "local", "tag": "dns-local" }],
+    "rules": [
+      { "domain": "one.example", "server": "dns-ai" },
+      { "domain": "two.example", "server": "dns-ai" },
+      { "domain": "fallback.example", "server": "dns-local" }
+    ],
+    "final": "dns-local"
+  }
+}`;
+const input = {
+  template,
+  platform: 'macos-standalone',
+  target: { version: '1.14.4', schema: schema14 },
+  userDnsServers: [
+    { type: 'https', tag: 'dns-ai', server: '192.0.2.53', detour: 'egress' },
+    { type: 'udp', tag: 'dns-unused', server: '192.0.2.54' },
+  ] as Obj[],
+  userOutbounds: [
+    { type: 'socks', tag: 'A', server: '192.0.2.7', server_port: 1080 },
+    { type: 'socks', tag: 'B', server: 'proxy.example', server_port: 1080, domain_resolver: { server: 'dns-ai' } },
+    { type: 'selector', tag: 'egress', default: 'A', outbounds: ['A', 'B'] },
+  ] as Obj[],
+} satisfies TemplateExpansionInput;
+
+test('reports the DNS cycle when B is selected and exports after B uses an independent resolver', () => {
+  const broken = expandTemplate(input);
+  assert.deepEqual(broken.preview.dnsServers, [{ type: 'local', tag: 'dns-local' }, ...input.userDnsServers]);
+  const cycle = broken.diagnostics.find(diagnostic => diagnostic.code === 'DNS_DEPENDENCY_CYCLE');
+  assert.equal(cycle?.severity, 'error');
+  assert.equal(cycle.path, '/outbounds/1/domain_resolver/server');
+  assert.match(cycle.message, /egress.*选择.*B/);
+  assert.match(cycle.message, /解析 B → 查询 dns-ai → 经 egress 发送 → 经 B 发送 → 再次需要解析 B/);
+  assert.equal(broken.exportConfig().ok, false);
+
+  const repaired = expandTemplate({
+    ...input,
+    userOutbounds: input.userOutbounds.map(outbound => outbound.tag === 'B'
+      ? { ...outbound, domain_resolver: 'dns-local' } : outbound),
+  });
+  const result = repaired.exportConfig();
+  assert.ok(result.ok, JSON.stringify(result.diagnostics));
+  const config = JSON.parse(result.value.json);
+  assert.deepEqual(config.dns.servers, repaired.preview.dnsServers);
+  assert.equal(config.dns.final, 'dns-local');
+  assert.deepEqual(config.dns.rules.map((rule: { server: string }) => rule.server), ['dns-ai', 'dns-ai', 'dns-local']);
+  assert.equal(config.outbounds[2].default, 'A');
+});
+
+test('validates a newly declared DNS server even when no rule references it', () => {
+  const result = expandTemplate({
+    ...input,
+    userDnsServers: [
+      { type: 'https', tag: 'dns-ai', server: '192.0.2.53' },
+      { type: 'https', tag: 'A', server: 42 },
+      { type: 'udp', tag: 'no-address' },
+    ],
+  }).exportConfig();
+  assert.equal(result.ok, false);
+  assert.ok(result.diagnostics.some(diagnostic =>
+    diagnostic.code === 'TAG_DUPLICATE' && diagnostic.path === '/dns/servers/2/tag'));
+  assert.ok(result.diagnostics.some(diagnostic =>
+    diagnostic.code === 'SCHEMA_INVALID' && diagnostic.path.startsWith('/dns/servers/2') && diagnostic.line === undefined));
+  assert.ok(result.diagnostics.some(diagnostic =>
+    diagnostic.code === 'DNS_SERVER_ADDRESS_REQUIRED' && diagnostic.path === '/dns/servers/3/server'));
+});
+
+test('keeps the template first DNS server as the implicit default and preserves an explicit override', () => {
+  const independent = {
+    ...input,
+    userOutbounds: input.userOutbounds.map(outbound => outbound.tag === 'B'
+      ? { ...outbound, domain_resolver: 'dns-local' } : outbound),
+  };
+  const implicit = expandTemplate({
+    ...independent,
+    template: template.replace(',\n    "final": "dns-local"', ''),
+  }).exportConfig();
+  assert.ok(implicit.ok);
+  const implicitDns = JSON.parse(implicit.value.json).dns;
+  assert.equal(implicitDns.servers[0].tag, 'dns-local');
+  assert.equal(implicitDns.final, undefined);
+
+  const explicit = expandTemplate({
+    ...independent,
+    template: template.replace('"final": "dns-local"', '"final": "dns-second"')
+      .replace('"tag": "dns-local" }]', '"tag": "dns-local" }, { "type": "local", "tag": "dns-second" }]'),
+  }).exportConfig();
+  assert.ok(explicit.ok);
+  assert.equal(JSON.parse(explicit.value.json).dns.final, 'dns-second');
+});
+
+test('an unused resolver on an IP address does not create a lookup loop through an outbound', () => {
+  const userDnsServers: Obj[] = [
+    { type: 'https', tag: 'dns-ai', server: '192.0.2.53', detour: 'egress', domain_resolver: 'dns-unused' },
+    { type: 'https', tag: 'dns-unused', server: '192.0.2.54', detour: 'B' },
+  ];
+  const expansion = expandTemplate({ ...input, userDnsServers });
+  // B points at dns-ai, so select A for dns-ai by making A its only member.
+  const fixedGroup = input.userOutbounds.map(outbound => outbound.tag === 'egress' ? { ...outbound, outbounds: ['A'] } : outbound);
+  const independent = expandTemplate({ ...input, userDnsServers, userOutbounds: fixedGroup });
+  assert.equal(expansion.exportConfig().ok, false);
+  assert.ok(independent.exportConfig().ok, JSON.stringify(independent.diagnostics));
+});
+
+test('reports DNS transport startup cycles even when both addresses are IPs and the servers are unused', () => {
+  const expansion = expandTemplate({
+    ...input,
+    userOutbounds: [],
+    userDnsServers: [
+      { type: 'udp', tag: 'dns-ai', server: '192.0.2.53' },
+      { type: 'udp', tag: 'first', server: '192.0.2.54', domain_resolver: 'second' },
+      { type: 'udp', tag: 'second', server: '192.0.2.55', domain_resolver: { server: 'first' } },
+    ],
+  });
+  assert.equal(expansion.exportConfig().ok, false);
+  const cycle = expansion.diagnostics.find(diagnostic => diagnostic.code === 'DNS_DEPENDENCY_CYCLE');
+  assert.equal(cycle?.path, '/dns/servers/2/domain_resolver');
+  assert.match(cycle.message, /first → second → first/);
+});
