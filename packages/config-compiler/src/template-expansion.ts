@@ -407,10 +407,10 @@ export function expandTemplate({
       dnsServers: structuredClone(objects(object(config.dns) ? config.dns.servers : undefined)) },
     diagnostics,
     analyzeDns: () => analyzeTemplateDns(dns, dnsRules, `/dns/${ruleListKeys.dns}`, analysisDiagnostics,
-      { declarations: route?.rule_set, conflicts: analysisConflicts }),
+      { declarations: route?.rule_set, origins: ruleSets.origins, conflicts: analysisConflicts }),
     analyzeRoute: () => analyzeTemplateRoute(structuredClone(routeRules), structuredClone(analysisDiagnostics),
-      outboundTypes, fallback, { declarations: route?.rule_set, unavailable: unavailableRuleSets, conflicts: analysisConflicts,
-        nativeReferenceFields: ruleSets.nativeReferenceFields }),
+      outboundTypes, fallback, { declarations: route?.rule_set, origins: ruleSets.origins,
+        unavailable: unavailableRuleSets, conflicts: analysisConflicts, nativeReferenceFields: ruleSets.nativeReferenceFields }),
     exportConfig: () => allowed && json !== undefined
       ? { ok: true, value: { json, version }, diagnostics } : { ok: false, diagnostics },
   };

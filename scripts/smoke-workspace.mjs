@@ -18,6 +18,10 @@ await import(pipelineEntry.href);
 // Exercise the Compiler's built public entry without permission to start native binaries.
 execFileSync(process.execPath, ['--permission', '--allow-fs-read=*',
   join(compiler, 'test/package/dns-unsupported-coverage.test.mjs')], { cwd: compiler, stdio: 'inherit' });
+// Route regressions exercise the built Compiler through its public package entry.
+execFileSync(process.execPath, ['--test', join(compiler, 'test/offline/template-route-invalid-coverage.test.mjs')], {
+  cwd: compiler, stdio: 'inherit',
+});
 // Temporary consumer files resolve through the Web App's actual workspace dependency.
 const temporary = await mkdtemp(join(web, '.workspace-smoke-'));
 const name = '@sing-box-config-manager/config-compiler';

@@ -1,6 +1,6 @@
 import { getNodePath, type Node } from 'jsonc-parser';
 import type { TemplateInspection } from './template-inspection.js';
-import { nativeRuleOption, pointer, type TemplateDiagnostic, type TemplateLocation } from './template-jsonc.js';
+import { nativeOptionName, nativeRuleOption, pointer, type TemplateDiagnostic, type TemplateLocation } from './template-jsonc.js';
 import { TARGET_PLATFORMS, type TargetPlatform } from './target-platform.js';
 
 const desktopProcess = ['windows', 'macos-standalone'] as const;
@@ -39,7 +39,7 @@ const unrestrictedFields = new Set([
 ]);
 
 export function ruleFieldPlatforms(field: string): readonly TargetPlatform[] | undefined {
-  return fieldPlatforms.get(field.toLowerCase());
+  return fieldPlatforms.get(nativeOptionName(field));
 }
 
 export function templatePlatformDiagnostics(
@@ -63,7 +63,7 @@ export function templatePlatformDiagnostics(
       const [key, value] = property.children ?? [];
       if (!key || !value) continue;
       const field = String(key.value);
-      const option = field.toLowerCase();
+      const option = nativeOptionName(field);
       const supported = ruleFieldPlatforms(option);
       const location = locate(pointer(getNodePath(key)), key.offset);
       if (supported) {

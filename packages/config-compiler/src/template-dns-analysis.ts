@@ -2,7 +2,7 @@ import { canonical, object, objects, strings } from './json.js';
 import type { TemplateBusinessRuleSource } from './template-businesses.js';
 import type { TemplateExpansionDiagnostic, TemplateRulePreview } from './template-expansion.js';
 import {
-  referencedRuleSetTags, ruleSetConflictDiagnostics, ruleSetSchemaErrors, type RuleSetConflicts,
+  referencedRuleSetTags, ruleSetConflictDiagnostics, ruleSetErrors, type RuleSetConflicts, type RuleSetOrigins,
 } from './template-rule-sets.js';
 import type { Json, Obj } from './types.js';
 
@@ -58,6 +58,8 @@ type DnsRule = TemplateRulePreview & CoverageProof & {
   errors: readonly TemplateExpansionDiagnostic[];
   missingPublicRuleSet: boolean;
   exactDomains?: readonly string[];
+  /** A hit requires one of these domains, but other conditions can still prevent a hit. */
+  requiredDomains?: readonly string[];
   option?: 'race' | 'speculative';
 };
 // The keys prove matches. Values retain exact domains for pruning later branches after a miss.
@@ -171,7 +173,9 @@ function knownDomainMatch(
   if (bound && !someDomain(bound, domain => !domains.has(domain) && possible(domain))) return true;
 }
 
-function knownMatch(alternatives: Alternatives, exactDomains: ReadonlySet<string> | undefined, trace?: Trace): boolean | undefined {
+function knownMatch(
+  alternatives: Alternatives, requiredDomains: ReadonlySet<string> | undefined, domainOnly: boolean, trace?: Trace,
+): boolean | undefined {
   const implies = (a: readonly string[], b: readonly string[]) => b.every(factor => a.includes(factor));
   const hits: ReadonlySet<string>[] = [];
   const misses: ReadonlySet<string>[] = [];
@@ -179,7 +183,7 @@ function knownMatch(alternatives: Alternatives, exactDomains: ReadonlySet<string
   for (let prior = trace; prior; prior = prior.previous) {
     const previous = prior.alternatives;
     if (!previous) continue;
-    if (exactDomains && prior.domains?.size) (prior.step.matched ? hits : misses).push(prior.domains);
+    if (requiredDomains && prior.domains?.size) (prior.step.matched ? hits : misses).push(prior.domains);
     if (prior.step.matched) {
       if (previous.every(a => alternatives.some(b => implies(a, b)))) return true;
     } else {
@@ -188,7 +192,11 @@ function knownMatch(alternatives: Alternatives, exactDomains: ReadonlySet<string
       if (!possible.length) return false;
     }
   }
-  if (exactDomains && (hits.length || misses.length)) return knownDomainMatch(exactDomains, hits, misses);
+  if (requiredDomains && (hits.length || misses.length)) {
+    const domainMatch = knownDomainMatch(requiredDomains, hits, misses);
+    // A disjoint domain rules out even a guarded match. A matching domain alone cannot prove its guards.
+    if (domainMatch === false || domainOnly) return domainMatch;
+  }
 }
 
 function ruleErrors(rule: TemplateRulePreview, finalPath: string, diagnostics: readonly TemplateExpansionDiagnostic[]) {
@@ -318,10 +326,11 @@ function finishRule(rule: number, entry: DnsRule, responses: Responses): Templat
 
 export function analyzeTemplateDns(
   dns: Json | undefined, rules: readonly TemplateRulePreview[], rulesPath: string,
-  diagnostics: readonly TemplateExpansionDiagnostic[], ruleSets: { declarations: Json | undefined; conflicts: RuleSetConflicts },
+  diagnostics: readonly TemplateExpansionDiagnostic[],
+  ruleSets: { declarations: Json | undefined; origins: RuleSetOrigins; conflicts: RuleSetConflicts },
 ): TemplateDnsAnalysis {
   const { declarations, conflicts } = ruleSets;
-  const invalidRuleSets = ruleSetSchemaErrors(declarations, diagnostics);
+  const invalidRuleSets = ruleSetErrors(declarations, ruleSets.origins, diagnostics);
   const servers = objects(object(dns) ? dns.servers : undefined);
   const final = object(dns) ? dns.final || servers[0]?.tag : undefined;
   const entries = rules.map((rule, index): DnsRule => {
@@ -332,8 +341,11 @@ export function analyzeTemplateDns(
       ...new Set(tags.flatMap(tag => invalidRuleSets.get(tag) ?? []))];
     const missingPublicRuleSet = errors.some(error => error.code === 'PUBLIC_RULE_SET_UNKNOWN');
     const proof = provenCoverage(match(rule.conditions));
+    const { query_type: queryType, ...withoutQueryType } = rule.conditions;
+    const domainProof = queryType === undefined ? proof : provenCoverage(match(withoutQueryType));
     return { ...rule, errors, missingPublicRuleSet, ...proof,
       exactDomains: missingPublicRuleSet ? undefined : exactRequestDomains(proof),
+      requiredDomains: missingPublicRuleSet ? undefined : exactRequestDomains(domainProof),
       option: race === true ? 'race' : speculative === true ? 'speculative' : undefined };
   });
   const { coverage, unreachable } = describeCoverage(entries, servers);
@@ -348,10 +360,10 @@ function* walkDnsRules(
   unreachable: ReadonlySet<number>,
 ): IterableIterator<TemplateDnsBranch> {
   const pending: Walk[] = [{ rule: 0, responses: new Map() }];
-  const domainFacts = entries.map(({ exactDomains, errors, coverage }) => {
-    const onHit = exactDomains && new Set(exactDomains);
+  const domainFacts = entries.map(({ exactDomains, requiredDomains, errors, coverage }) => {
+    const onHit = requiredDomains && new Set(requiredDomains);
     // A miss also rules out domains sufficient to match one arm of an invalid OR.
-    const onMiss = onHit ?? (errors.length && coverage !== true
+    const onMiss = (exactDomains && new Set(exactDomains)) ?? (errors.length && coverage !== true
       ? new Set([...coverage.values()].filter(domain => domain !== undefined)) : undefined);
     return { onHit, onMiss };
   });
@@ -391,7 +403,7 @@ function* walkDnsRules(
     if (typeof predicate !== 'boolean') {
       const alternatives = predicateAlternatives(predicate, rule, conflicts);
       const { onHit, onMiss } = domainFacts[rule];
-      const matches = knownMatch(alternatives, onHit, trace);
+      const matches = knownMatch(alternatives, onHit, entry.exactDomains !== undefined, trace);
       // Keep inferred predicates available to later rules without adding a redundant public match step.
       const fact = { previous: trace, alternatives, inferred: matches !== undefined };
       if (matches !== true) {
