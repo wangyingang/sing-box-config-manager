@@ -114,6 +114,33 @@ const businesses: TemplateBusiness[] = [{
 - Route 的 `outbound` 选择实际节点、代理组或模板直连出站的 tag。DNS 的 `server` 选择实际 DNS 服务器的 tag。两侧都可用 `{ type: 'reject' }`。
 - 业务规则的 `source` 提供 `id`、输入 `path` 和存在时的模板标记位置 `insertion`。错误诊断通过 `business` 提供同一来源。没有插入标记时，对应业务显示在该侧固定规则之后并阻止导出。其余错误业务保留在标记处，修正输入后可重新展开并直接导出。
 
+### 填写并引用内联规则集
+
+在 `inlineRuleSetValues` 中按模板集合 tag 填写开放项。如果模板为 `office-domains` 标注了 `@user-values domain`，可以传入以下输入。带 `@user-values ip` 的集合使用 `destinationIPs`，接受单个 IPv4、IPv6 或 CIDR。
+
+```ts
+const expansion = expandTemplate({
+  template: jsonc,
+  platform: 'macos-standalone',
+  target: { version: '1.14.4', schema: schemaDocument },
+  inlineRuleSetValues: {
+    'office-domains': { domains: [{ value: 'team.example' }] },
+  },
+  userInlineRuleSets: [
+    { type: 'inline', tag: 'work-sites', rules: [{ domain_suffix: ['work.example'] }] },
+  ],
+  businesses: [{
+    id: 'work',
+    dns: { ruleSets: ['office-domains', 'work-sites'], action: { type: 'route', server: 'dns-local' } },
+    route: { ruleSets: ['work-sites'], action: { type: 'route', outbound: 'direct' } },
+  }],
+});
+```
+
+- 编译只替换标记所在的占位规则。清空输入后恢复占位，其他固定条目保留。换模板后，仍有内容但当前模板未开放的 tag 会阻止导出，诊断指向原填写项。把内容移入合适的集合，或明确删除后重新展开。
+- 业务的 `dns.ruleSets` 和 `route.ruleSets` 都按 tag 引用内联集合，包含模板的固定集合和用户自建集合。集合、自填域名及 Route 目标 IP 任一匹配即可应用业务动作。请求 DNS 只能引用纯域名集合。集合加入 IP 后，DNS 业务在原插入位置仍可预览，诊断列出业务和集合。
+- `preview.inlineRuleSets` 提供展开后的内联集合定义。多个业务仍引用同一 tag，修改定义一次即可更新所有引用。上面的动作要求模板已有 `dns-local` DNS 服务器及 `direct` 直连出站。
+
 ### 按本次请求生成 ECS 二次查询
 
 - 在 `expandTemplate` 的 `settings.ecsEnabled` 传入用户的开关，在 `trustedEcsSubnet` 传入本次已核验的中国公网 IPv4 `/24` 网络地址。查不到可信网段时传 `null`。调用方负责核验请求来源、地址是否为公网及其归属。

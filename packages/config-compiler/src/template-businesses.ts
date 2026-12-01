@@ -1,13 +1,9 @@
-import ipaddr from 'ipaddr.js';
-import { RE2JS } from 're2js';
 import type { TemplateRuleInsertion } from './template-inspection.js';
 import { pointer, type TemplateLocation } from './template-jsonc.js';
+import { matchValueConditions, type TemplateBusinessDomain } from './template-match-values.js';
 import type { Diagnostic, Obj } from './types.js';
 
-export interface TemplateBusinessDomain {
-  value: string;
-  match?: 'domain' | 'domain_suffix' | 'domain_regex';
-}
+export type { TemplateBusinessDomain } from './template-match-values.js';
 
 export interface TemplateBusiness {
   /** Caller-owned identity carried into the preview and diagnostics. */
@@ -16,11 +12,13 @@ export interface TemplateBusiness {
   enabled?: boolean;
   dns?: {
     domains?: readonly TemplateBusinessDomain[];
+    ruleSets?: readonly string[];
     action: { type: 'route'; server?: string; removeClientSubnet?: boolean } | { type: 'reject' };
   };
   route: {
     domains?: readonly TemplateBusinessDomain[];
     destinationIPs?: readonly string[];
+    ruleSets?: readonly string[];
     action: { type: 'route'; outbound?: string } | { type: 'reject' };
   };
 }
@@ -36,48 +34,9 @@ type RuleSection = 'dns' | 'route';
 type BusinessRule = { conditions: Obj; action: Obj; source: TemplateBusinessRuleSource };
 type BusinessDiagnostic = Diagnostic & { business: TemplateBusinessRuleSource };
 
-function isDestinationIP(value: string): boolean {
-  if (value.trim() !== value) return false;
-  const [address, prefix, extra] = value.split('/');
-  const ipv6 = address.includes(':');
-  if (ipv6 && (address.includes('%') || !ipaddr.IPv6.isValid(address))) return false;
-  // Go's netip also requires strict decimal octets in an embedded IPv4 address.
-  if (!ipv6 || address.includes('.')) {
-    const ipv4 = address.slice(address.lastIndexOf(':') + 1);
-    if (!ipaddr.IPv4.isValidFourPartDecimal(ipv4)) return false;
-  }
-  return prefix === undefined || (extra === undefined && /^(0|[1-9]\d*)$/.test(prefix) && Number(prefix) <= (ipv6 ? 128 : 32));
-}
-
-function businessConditions(
-  domains: readonly TemplateBusinessDomain[], destinationIPs: readonly string[],
-  report: (code: string, message: string, ...field: (string | number)[]) => void,
-): Obj {
-  const fields: Partial<Record<NonNullable<TemplateBusinessDomain['match']>, string[]>> = {};
-  for (const [index, { value, match = 'domain_suffix' }] of domains.entries()) {
-    if (!value.trim()) continue;
-    if (match === 'domain_regex') {
-      try {
-        RE2JS.compile(value);
-      } catch {
-        report('BUSINESS_DOMAIN_REGEX_INVALID', '含有无效的 RE2 域名正则', 'domains', index, 'value');
-      }
-    }
-    (fields[match] ??= []).push(value);
-  }
-  const ips: string[] = [];
-  for (const [index, value] of destinationIPs.entries()) {
-    if (!value.trim()) continue;
-    if (!isDestinationIP(value)) report('BUSINESS_DESTINATION_IP_INVALID', '目标 IP 必须是单个 IPv4、IPv6 或 CIDR', 'destinationIPs', index);
-    ips.push(value);
-  }
-  // Native default rules OR the domain matchers and destination IP prefixes.
-  return ips.length ? { ...fields, ip_cidr: ips } : fields;
-}
-
 export function expandBusinessRules(
   section: RuleSection, businesses: readonly TemplateBusiness[], insertion: TemplateRuleInsertion | null,
-  targets: ReadonlySet<string>, report: (diagnostic: BusinessDiagnostic) => void,
+  targets: ReadonlySet<string>, inlineRuleSetDomains: ReadonlyMap<string, boolean>, report: (diagnostic: BusinessDiagnostic) => void,
 ): BusinessRule[] {
   const rules: BusinessRule[] = [];
   for (const [index, business] of businesses.entries()) {
@@ -92,7 +51,24 @@ export function expandBusinessRules(
         message: `业务 ${JSON.stringify(business.id)} 的 ${section === 'dns' ? 'DNS' : 'Route'} 规则${message}` });
     }
     if (!insertion) error('BUSINESS_INSERTION_MISSING', `缺少模板插入标记 @user-${section}-rules`);
-    const conditions = businessConditions(policy.domains ?? [], section === 'route' ? business.route.destinationIPs ?? [] : [], error);
+    const values = matchValueConditions(policy.domains ?? [], section === 'route' ? business.route.destinationIPs ?? [] : [],
+      (code, message, ...field) => error(`BUSINESS_${code}`, message, ...field));
+    const ruleSets: string[] = [];
+    for (const [index, tag] of (policy.ruleSets ?? []).entries()) {
+      if (!tag.trim()) continue;
+      ruleSets.push(tag);
+      const domainOnly = inlineRuleSetDomains.get(tag);
+      if (domainOnly === undefined) {
+        error('BUSINESS_RULE_SET_MISSING', `找不到内联规则集 ${JSON.stringify(tag)}`, 'ruleSets', index);
+      } else if (section === 'dns' && !domainOnly) {
+        error('BUSINESS_DNS_RULE_SET_NOT_DOMAIN', `引用的内联规则集 ${JSON.stringify(tag)} 必须只匹配域名`, 'ruleSets', index);
+      }
+    }
+    let conditions: Obj = values;
+    if (ruleSets.length) {
+      const references = { rule_set: ruleSets };
+      conditions = Object.keys(values).length ? { type: 'logical', mode: 'or', rules: [values, references] } : references;
+    }
     if (!Object.keys(conditions).length) error('BUSINESS_CONDITIONS_REQUIRED', '至少需要一个匹配条件');
 
     const { action: choice } = policy;
