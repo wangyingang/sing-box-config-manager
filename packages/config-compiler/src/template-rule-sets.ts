@@ -27,18 +27,32 @@ function collectReferences(value: Json | undefined, path: Path, usage: RuleSetUs
     ? [{ tag, path: pointer([...path, index]), usage }] : []);
 }
 
+// Read the effective native option while retaining the template's spelling for diagnostics.
+function nativeOption(options: Obj, name: string) {
+  let match: [string, Json] | undefined;
+  for (const entry of Object.entries(options)) {
+    if (entry[0].toLowerCase() === name) match = entry;
+  }
+  return match;
+}
+
 /** Known native consumers only. A matching tag in another field carries no reference semantics. */
 export function templateRuleSetReferences(config: Obj, inactive: ReadonlySet<string> = new Set()): Reference[] {
   function ruleReferences(rule: Json, path: Path, section: 'dns' | 'route'): Reference[] {
     if (!object(rule)) return [];
-    if (rule.type === 'logical') {
-      return Array.isArray(rule.rules)
-        ? rule.rules.flatMap((child, index) => ruleReferences(child, [...path, 'rules', index], section)) : [];
+    if (nativeOption(rule, 'type')?.[1] === 'logical') {
+      const [key, children] = nativeOption(rule, 'rules') ?? [];
+      return key !== undefined && Array.isArray(children)
+        ? children.flatMap((child, index) => ruleReferences(child, [...path, key, index], section)) : [];
     }
-    const response = rule.match_response === true || typeof rule.match_response === 'string' && rule.match_response !== '';
+    const reference = nativeOption(rule, 'rule_set');
+    if (!reference) return [];
+    const matchResponse = nativeOption(rule, 'match_response')?.[1];
+    const response = matchResponse === true || typeof matchResponse === 'string' && matchResponse !== '';
     const usage = section === 'route' ? 'route'
-      : rule.rule_set_ip_cidr_match_source === true ? 'dns-source' : response ? 'dns-response' : 'dns-query';
-    return collectReferences(rule.rule_set, [...path, 'rule_set'], usage);
+      : nativeOption(rule, 'rule_set_ip_cidr_match_source')?.[1] === true ? 'dns-source' : response ? 'dns-response' : 'dns-query';
+    const [key, value] = reference;
+    return collectReferences(value, [...path, key], usage);
   }
 
   const references: Reference[] = [];
@@ -52,9 +66,12 @@ export function templateRuleSetReferences(config: Obj, inactive: ReadonlySet<str
   }
   if (Array.isArray(config.inbounds)) {
     for (const [index, inbound] of config.inbounds.entries()) {
-      if (!object(inbound) || inbound.type !== 'tun') continue;
+      if (!object(inbound) || nativeOption(inbound, 'type')?.[1] !== 'tun') continue;
       for (const field of ['route_address_set', 'route_exclude_address_set']) {
-        references.push(...collectReferences(inbound[field], ['inbounds', index, field], 'tun-address'));
+        const reference = nativeOption(inbound, field);
+        if (!reference) continue;
+        const [key, value] = reference;
+        references.push(...collectReferences(value, ['inbounds', index, key], 'tun-address'));
       }
     }
   }

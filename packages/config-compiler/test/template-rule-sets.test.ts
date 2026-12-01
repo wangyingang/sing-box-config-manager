@@ -15,6 +15,43 @@ function exported(input: TemplateExpansionInput) {
   return JSON.parse(result.value.json);
 }
 
+const aliasedRuleSet = `// @sing-box-version 1.14
+{
+  "dns": { "rules": [{ "RULE_SET": "work", "action": "reject" }] },
+  "route": { "rule_set": [
+    { "type": "inline", "tag": "work", "rules": [{ "domain": "work.example" }] }
+  ] }
+}`;
+
+function targetWithDnsRuleField(field: string) {
+  const rule = {
+    properties: { [field]: { type: 'string' }, action: { const: 'reject' } },
+    additionalProperties: false,
+  };
+  return {
+    version: target.version,
+    schema: { properties: { dns: { properties: { rules: { items: rule } } } } },
+  };
+}
+
+test('retains a rule set referenced by a DNS field alias when the target Schema accepts the spelling', () => {
+  const input = { template: aliasedRuleSet, platform };
+  const config = exported({ ...input, target: targetWithDnsRuleField('RULE_SET') });
+  assert.deepEqual(config.dns.rules, [{ RULE_SET: 'work', action: 'reject' }]);
+  assert.deepEqual(config.route.rule_set, [{ type: 'inline', tag: 'work', rules: [{ domain: 'work.example' }] }]);
+
+  const rejected = expandTemplate({ ...input, target }).exportConfig();
+  assert.equal(rejected.ok, false);
+  assert.ok(rejected.diagnostics.some(d => d.code === 'SCHEMA_INVALID' && d.path === '/dns/rules/0' && d.line === 3));
+});
+
+test('an unknown DNS rule field survives export without retaining a declaration whose tag matches its value', () => {
+  const template = aliasedRuleSet.replace('"RULE_SET"', '"future_option"');
+  const config = exported({ template, platform, target: targetWithDnsRuleField('future_option') });
+  assert.deepEqual(config.dns.rules, [{ future_option: 'work', action: 'reject' }]);
+  assert.deepEqual(config.route.rule_set, []);
+});
+
 test('a fixed template rule must declare its own rule set even if a business uses that catalog tag', () => {
   const template = `// @sing-box-version 1.14
 {
