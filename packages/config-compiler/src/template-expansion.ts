@@ -329,7 +329,7 @@ export function expandTemplate({
         }
       }
       const source = { kind: 'template' as const, location: parsed.locate(path, node.offset) };
-      preview[section].push(object(rule) ? previewRule(rule, section, source, target.schema)
+      preview[section].push(object(rule) ? previewRule(section === 'dns' ? normalizeDnsRuleFields(rule) : rule, section, source, target.schema)
         : { conditions: {}, action: {}, source });
       output.push(rule);
     }
@@ -339,7 +339,7 @@ export function expandTemplate({
     options[ruleListKey] = output;
   }
 
-  validateDnsDependencies(config, outbounds, preview, report);
+  validateDnsDependencies(config, outbounds, preview, parsed.ruleArrays, report);
 
   let json: string | undefined;
   if (line === parsed.value.versionLine) {

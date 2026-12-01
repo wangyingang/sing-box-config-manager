@@ -1,8 +1,9 @@
 import ipaddr from 'ipaddr.js';
+import { getNodePath, type Node } from 'jsonc-parser';
 import { isJson, object } from './json.js';
 import type { TemplateRulePreview } from './template-expansion.js';
 import { isOutboundReferenceField } from './template-inspection.js';
-import { pointer } from './template-jsonc.js';
+import { nativeRuleOption, pointer } from './template-jsonc.js';
 import type { expandOutbounds, TemplateResource } from './template-outbounds.js';
 import type { Diagnostic, Json, Obj } from './types.js';
 
@@ -114,7 +115,7 @@ function resolver(value: Json | undefined, path: string) {
 
 export function validateDnsDependencies(
   config: Obj, { resources, outboundDependencies }: ReturnType<typeof expandOutbounds>,
-  preview: Record<'dns' | 'route', TemplateRulePreview[]>, report: Report,
+  preview: Record<'dns' | 'route', TemplateRulePreview[]>, templateRules: Partial<Record<'dns' | 'route', Node>>, report: Report,
 ) {
   const { dnsServers, outbounds, tags } = resources;
   function findServer(tag: string, path: string) {
@@ -137,7 +138,10 @@ export function validateDnsDependencies(
     const dnsRule = source.location.path.startsWith('/dns/');
     const referencesServer = dnsRule ? action.action === 'route' || action.action === 'evaluate' : action.action === 'resolve';
     if (referencesServer && typeof action.server === 'string' && action.server) {
-      findServer(action.server, `${source.location.path}/server`);
+      const index = Number(source.location.path.split('/').at(-1));
+      const rule = templateRules[dnsRule ? 'dns' : 'route']?.children?.[index];
+      const server = rule && nativeRuleOption(rule, 'server');
+      findServer(action.server, server ? pointer(getNodePath(server)) : `${source.location.path}/server`);
     }
   }
 
