@@ -1,0 +1,753 @@
+// sing-box 1.14+ 通用客户端参考配置（JSONC）；按 v1.14.3 语义设计。
+// 定位：公共资源 + 通用策略 + 固定动作型占位 + 用户自定义业务策略。
+// 本文件是订阅生成模板，不是可直接运行的完整配置：需补齐节点参数、处理 ECS 占位符，
+// 移除注释并输出标准 JSON，再用目标版本 sing-box check 及真实网络场景测试。
+// 系统资源 Tag 统一 kebab-case；用户自定义 Tag 可自由命名，须在各自命名空间内唯一。
+// 采用 TUN + DNS Hijacking + Real IP；业务 IPv4-only，IPv6 仍由 TUN 接管，
+// 代理节点自身的 IPv6 拨号不受业务 Route Reject 限制。不是操作系统级防火墙。
+// DNS 防泄露：未知域名不发往国内 DNS；本地、国内、用户明确直连、Bootstrap 属于例外。
+// 默认固定 Rule 策略，不提供 Direct/Global 动态模式分流；Selector 支持运行时切换。
+// 订阅服务地址未提供：客户端需直连访问订阅 Web App，必要时使用自定义 DNS/Route 策略。
+// 参考：https://sing-box.sagernet.org/manual/proxy/client/#traffic-bypass-usage-for-chinese-users
+// 参考：https://sing-box.sagernet.org/configuration/dns/rule_action/
+// 参考：https://sing-box.sagernet.org/configuration/shared/pre-match/
+{
+  "$schema": "https://sing-box.sagernet.org/schema.json",
+  "log": {
+    "level": "info",
+    "timestamp": true
+  },
+  "dns": {
+    "servers": [
+      // 唯一的本地 DNS：系统 hosts、mDNS、平台本地解析及系统上游。取消独立 DHCP。
+      {
+        "type": "local",
+        "tag": "dns-local"
+      },
+      {
+        "tag": "dns-ai",
+        "type": "https",
+        "server": "8.8.8.8",
+        "server_port": 443,
+        "path": "/dns-query",
+        "headers": {
+          "Host": "dns.google"
+        },
+        "tls": {
+          "server_name": "dns.google"
+        },
+        "detour": "dmit-vps"
+      },
+      {
+        "tag": "dns-cn",
+        "type": "https",
+        "server": "223.5.5.5",
+        "server_port": 443,
+        "path": "/dns-query",
+        "headers": {
+          "Host": "dns.alidns.com"
+        },
+        "tls": {
+          "server_name": "dns.alidns.com"
+        }
+      },
+      {
+        "tag": "dns-proxy",
+        "type": "https",
+        "server": "8.8.8.8",
+        "server_port": 443,
+        "path": "/dns-query",
+        "headers": {
+          "Host": "dns.google"
+        },
+        "tls": {
+          "server_name": "dns.google"
+        },
+        "detour": "proxy"
+      }
+    ],
+    "rules": [
+      // LAN-01：preferred_by 是匹配条件，不发起 DNS 查询。local 自行读取系统默认 hosts，
+      // 识别 mDNS 名称及链路本地反向解析域；不需要独立 hosts/mdns Server。
+      // 本地解析禁用 sing-box 缓存，降低换网后使用旧地址的风险；移除请求自带 ECS。
+      {
+        "preferred_by": "dns-local",
+        "action": "route",
+        "server": "dns-local",
+        "remove_client_subnet": true,
+        "disable_cache": true
+      },
+
+      // LAN-02：复用 local-names，覆盖 local 尚未识别的内部域名和单标签名称。
+      // local 可借助平台的系统 DNS 解析机制（例如 UDM Pro DNS），不保证所有名字都有答案。
+      // 不单独声明 DHCP，也不启用 neighbor_domain，避免依赖 Mac 无法取得的 DHCP 租约。
+      {
+        "rule_set": "local-names",
+        "action": "route",
+        "server": "dns-local",
+        "remove_client_subnet": true,
+        "disable_cache": true
+      },
+
+      // ECH 兼容策略（固定动作型）：默认不匹配，仅用户确认存在误分流故障后填充 ech-sensitive。
+      // Real IP + TUN 下，TLS Sniff 可能把 DNS Reverse Mapping 恢复的真实域名覆盖为 ECH Outer SNI。
+      // 例如历史 javdb.com 故障中嗅探到 cloudflare-ech.com；公共 SNI 不能代表某个具体业务。
+      // 仅抑制指定域名的 HTTPS RR：NOERROR 空响应比 REFUSED 更符合无记录语义。
+      // 不全局过滤 HTTPS/SVCB，不改变 DNS Server 或 Route 出口；这是 workaround 而非核心修复。
+      // 需置于 AI 和其他公网终结性 DNS 规则之前；对客户端缓存或其他 ECH 获取途径不作保证。
+      {
+        "rule_set": "ech-sensitive",
+        "query_type": "HTTPS",
+        "action": "predefined",
+        "rcode": "NOERROR"
+      },
+
+      // AI：通用配置中唯一预定义的专用应用分流，使用经 dmit-vps 的 DoH。
+      // 优先于普通用户业务及国内外分类；禁止客户端 ECS。chatgpt-voice 是 IP 集，不用于此处。
+      {
+        "rule_set": ["openai", "anthropic", "google-deepmind"],
+        "action": "route",
+        "server": "dns-ai",
+        "remove_client_subnet": true
+      },
+
+      // ==================== 用户自定义业务 DNS Policy（可选） ====================
+      // 在此添加用户决定的 DNS 分流；优先于下方固定动作型及国内外通用规则，
+      // 不覆盖前面的本地、ECH 兼容及 AI 策略。只使用域名条件或公共纯域名 Rule Set；
+      // 不使用 IP 集、域名/IP 混合集作为请求阶段的域名匹配条件。
+      // 不需要特殊解析时，可只配置 Route Policy，不必添加 DNS Rule。
+      // 示例（非有效规则）：
+      // { "rule_set": "my-service", "action": "route", "server": "dns-proxy",
+      //   "remove_client_subnet": true },
+      // 用户自选 DNS Server；选择国内 DNS 属于主动授权的隐私例外。
+      // ========================================================================
+
+      // 固定动作型：标准代理域名策略，DNS 与 Route 分别使用 dns-proxy 和 proxy。
+      // 同类匹配条件 proxy 优先于 direct；用户只需填充对应规则集。
+      {
+        "rule_set": "custom-proxy-domains",
+        "action": "route",
+        "server": "dns-proxy",
+        "remove_client_subnet": true
+      },
+
+      // 固定动作型：标准直连域名策略，DNS 与 Route 分别使用 dns-cn 和 direct。
+      // 填入该集合即明确授权将对应域名发送给国内 DNS。
+      // 若需要 dns-proxy + direct 等特殊组合，请在前面的自定义业务区配置。
+      {
+        "rule_set": "custom-direct-domains",
+        "action": "route",
+        "server": "dns-cn",
+        "remove_client_subnet": true
+      },
+
+      // CN：已知国内域名直接使用国内 DoH。直连解析器可看到本地网络出口 IP，不额外附加 ECS。
+      {
+        "rule_set": "china-domains",
+        "action": "route",
+        "server": "dns-cn",
+        "remove_client_subnet": true
+      },
+
+      // GLOBAL：已知海外域名经代理 DoH，不携带客户端 ECS。
+      // 国内域名优先于 global；公共规则集交集按此顺序处理。
+      {
+        "rule_set": "global",
+        "action": "route",
+        "server": "dns-proxy",
+        "remove_client_subnet": true
+      },
+
+      // UNKNOWN-01：所有未分类 DNS 查询先经代理 DoH 获取 first，不携带 ECS。
+      // evaluate 只保存中间响应，不终止规则；禁止依据过期缓存作地址分类。
+      // 不使用国内 DNS 对未知域名进行预查询，亦不提前并行发送 ECS。
+      {
+        "action": "evaluate",
+        "server": "dns-proxy",
+        "tag": "first",
+        "remove_client_subnet": true,
+        "disable_optimistic_cache": true
+      },
+
+      // UNKNOWN-02：ECS 是可失败的 CDN 调度优化，只有 A 查询且 first 成功、匹配 china-ips 才执行。
+      // HTTPS RR 的 ipv4hint 也可参与 sing-box 响应地址匹配；显式限定 A，避免其触发真实 ECS。
+      // 订阅 Web App 从可信直连请求取得中国公网 IPv4，验证归属后计算 /24 网络前缀并替换占位符。
+      // 不要信任任意 X-Forwarded-For；无法获得可信中国 IPv4 时删除本条及随后 ecs respond。
+      // 禁止下发未替换占位符。换网后需刷新订阅，否则配置中的 ECS 仍可能过时。
+      // /24 仍会向递归 DNS 及可能的权威 DNS 暴露位置线索；国内 IP 匹配不证明域名归属。
+      // 必须等 first 判定之后才发 ECS，故不使用 race/speculative。
+      // 保留正常 TTL 缓存：1.14.3 缓存键含 ECS 子网；只禁用 Optimistic Cache。
+      {
+        "query_type": "A",
+        "match_response": "first",
+        "response_rcode": "NOERROR",
+        "rule_set": "china-ips",
+        "action": "evaluate",
+        "server": "dns-proxy",
+        "tag": "ecs",
+        "client_subnet": "${CLIENT_CN_IPV4_PREFIX}",
+        "disable_optimistic_cache": true
+      },
+
+      // UNKNOWN-03：仅当 ecs 响应成功且匹配 china-ips 才采用；否则继续使用 first。
+      // 这里是规则集地址匹配，不是对所有应答 IP 的安全认证，也不保证 CDN 归属。
+      // respond 返回已有响应，不发起新查询；命名响应避免混淆。
+      {
+        "match_response": "ecs",
+        "response_rcode": "NOERROR",
+        "rule_set": "china-ips",
+        "action": "respond"
+      },
+
+      // UNKNOWN-04：ECS 未触发、失败或不符合条件时，返回首次可用响应（也包括 NXDOMAIN 等 RCODE）。
+      {
+        "match_response": "first",
+        "action": "respond"
+      },
+
+      // UNKNOWN-05：没有可用的评估响应时显式 SERVFAIL；绝不回退到国内 DNS。
+      // dns.final 保留为明确的默认资源，正常查询由前面的规则终止。
+      {
+        "action": "predefined",
+        "rcode": "SERVFAIL"
+      }
+    ],
+    "final": "dns-proxy",
+    // 公网默认启用 optimistic；所有未知查询的 evaluate 单独禁用，LAN 禁用缓存。
+    // 全局策略覆盖 local、国内、AI、海外 DNS，AAAA 返回 NOERROR 空响应。
+    // 同时约束继承该策略的内部域名 Lookup；不影响以 IPv6 字面地址拨号的代理节点。
+    // 不在各业务分支重复声明 AAAA 过滤规则；不要再单独覆盖为 IPv6 策略。
+    "strategy": "ipv4_only",
+    "optimistic": {
+      "enabled": true,
+      "timeout": "1h"
+    },
+    "reverse_mapping": true
+  },
+  "ntp": {},
+  "certificate": {},
+  "certificate_providers": [],
+  // 规则集下载使用 proxy；首次启动需确保至少有一个可用代理节点。
+  "http_clients": [
+    {
+      "tag": "rule-set-download",
+      "version": 2,
+      "detour": "proxy",
+      "domain_resolver": {
+        "server": "dns-cn",
+        "strategy": "ipv4_only"
+      }
+    }
+  ],
+  "network_namespaces": [],
+  "endpoints": [],
+  // 双栈 TUN：仍接管 IPv6，不能为抑制业务而删除 TUN IPv6 地址。
+  // 本机物理网卡仍须保留 IPv6，以连接 IPv6 代理节点。示例地址需检查冲突。
+  "inbounds": [
+    {
+      "type": "tun",
+      "tag": "tun-in",
+      "address": ["172.19.0.1/30", "fd82:25ea:4d13::1/126"],
+      "auto_route": true,
+      "strict_route": true
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "selector",
+      "tag": "final",
+      "outbounds": ["direct", "proxy"],
+      "default": "proxy",
+      "interrupt_exist_connections": true
+    },
+    {
+      "type": "direct",
+      "tag": "direct"
+    },
+    {
+      "type": "selector",
+      "tag": "proxy",
+      "outbounds": ["auto", "dmit-vps", "justmysocks"],
+      "default": "auto",
+      "interrupt_exist_connections": true
+    },
+    {
+      "type": "urltest",
+      "tag": "auto",
+      "outbounds": ["dmit-vps-auto", "justmysocks-auto"]
+    },
+    {
+      "type": "selector",
+      "tag": "justmysocks",
+      "outbounds": ["justmysocks-auto", "jms-s1", "jms-s2", "jms-s3", "jms-s4", "jms-s5", "jms-s801"],
+      "default": "justmysocks-auto",
+      "interrupt_exist_connections": true
+    },
+    {
+      "type": "urltest",
+      "tag": "justmysocks-auto",
+      "outbounds": ["jms-s1", "jms-s2", "jms-s3", "jms-s4", "jms-s5"]
+    },
+
+    // 节点占位：订阅生成器填充真实 server、端口及认证/TLS 等必要字段。
+    {
+      "type": "shadowsocks",
+      "tag": "jms-s1"
+    },
+
+    // 节点占位：订阅生成器填充真实 server、端口及认证/TLS 等必要字段。
+    {
+      "type": "vless",
+      "tag": "jms-s2"
+    },
+
+    // 节点占位：订阅生成器填充真实 server、端口及认证/TLS 等必要字段。
+    {
+      "type": "vless",
+      "tag": "jms-s3"
+    },
+
+    // 节点占位：订阅生成器填充真实 server、端口及认证/TLS 等必要字段。
+    {
+      "type": "vless",
+      "tag": "jms-s4"
+    },
+
+    // 节点占位：订阅生成器填充真实 server、端口及认证/TLS 等必要字段。
+    {
+      "type": "vless",
+      "tag": "jms-s5"
+    },
+
+    // 节点占位：订阅生成器填充真实 server、端口及认证/TLS 等必要字段。
+    {
+      "type": "vless",
+      "tag": "jms-s801"
+    },
+    {
+      "type": "selector",
+      "tag": "dmit-vps",
+      "outbounds": ["dmit-vps-auto", "dmit-vps-reality", "dmit-vps-reality-ipv6", "dmit-vps-reality-hy2", "dmit-vps-cf-backup"],
+      "default": "dmit-vps-auto",
+      "interrupt_exist_connections": true
+    },
+    {
+      "type": "urltest",
+      "tag": "dmit-vps-auto",
+      "outbounds": ["dmit-vps-reality", "dmit-vps-reality-ipv6", "dmit-vps-reality-hy2", "dmit-vps-cf-backup"]
+    },
+
+    // 节点占位：订阅生成器填充真实 server、端口及认证/TLS 等必要字段。
+    {
+      "type": "vless",
+      "tag": "dmit-vps-reality"
+    },
+
+    // 节点占位：订阅生成器填充真实 server、端口及认证/TLS 等必要字段。
+    {
+      "type": "vless",
+      "tag": "dmit-vps-reality-ipv6"
+    },
+
+    // 节点占位：订阅生成器填充真实 server、端口及认证/TLS 等必要字段。
+    {
+      "type": "hysteria2",
+      "tag": "dmit-vps-reality-hy2"
+    },
+
+    // 节点占位：订阅生成器填充真实 server、端口及认证/TLS 等必要字段。
+    {
+      "type": "vless",
+      "tag": "dmit-vps-cf-backup"
+    }
+    // ==================== 用户自定义业务 Outbounds ====================
+    // 新增条目时为前一条资源补逗号。用户可创建业务专用 Selector，
+    // 在支持出站组选择的图形客户端/API Dashboard 中独立切换业务出口。
+    // 候选项可为已有节点、Selector 或 URLTest；Tag 唯一，default 属于候选列表，
+    // 禁止循环引用。建议 interrupt_exist_connections: true，让切换尽快生效。
+    // 保持 Selector 和候选节点 Tag 稳定，并使用相同缓存空间，以便恢复选择。
+    // DNS Server 与业务 Selector 独立，不自动改变 DNS 出口；必要时自行定义 DNS Server。
+    // 示例（非有效资源）：
+    // { "type": "selector", "tag": "MyService", "outbounds": ["jms-s1", "jms-s2", "jms-s3"],
+    //   "default": "jms-s1", "interrupt_exist_connections": true }
+    // ==================================================================
+  ],
+  "route": {
+    "rules": [
+      // IPv6-01：在 sniff 之前拒绝 TUN 接管的 IPv6 目标连接（含私有 IPv6）。
+      // 不需要判断公网地址、国内 IP、域名分类或代理出口。
+      // TCP 可在握手前收到 RST；UDP/ICMP 按支持的拒绝方式快速失败。
+      // 排除 53 端口，仅让普通 DNS 继续进入下方 hijack-dns，不是放行 IPv6 DNS 直连。
+      // no_drop 避免频繁拒绝时自动转为静默丢包，帮助应用尽快回退 IPv4。
+      // 内部代理节点拨号不经此 TUN 入站；保留 auto_detect_interface。
+      {
+        "type": "logical",
+        "mode": "and",
+        "rules": [
+          { "inbound": "tun-in" },
+          { "ip_version": 6 },
+          { "port": 53, "invert": true }
+        ],
+        "action": "reject",
+        "no_drop": true
+      },
+
+      // SEC-01：获取 TLS SNI、HTTP Host、DNS、STUN 等可识别协议元数据。
+      {
+        "action": "sniff"
+      },
+
+      // SEC-02：劫持普通 DNS；同时覆盖非标准端口上可被识别的 DNS。
+      {
+        "type": "logical",
+        "mode": "or",
+        "rules": [
+          {
+            "protocol": "dns"
+          },
+          {
+            "port": 53
+          }
+        ],
+        "action": "hijack-dns"
+      },
+
+      // IPv6-02：DNS 劫持之后兜底，任何未终止的 IPv6 连接均不得进入业务分流。
+      // 对当前单 TUN + 53 端口劫持配置，这属于防御性冗余；方便将来修改前置规则。
+      // 必须位于私有 IP、local-names 及任何其他直连/代理规则之前。
+      {
+        "ip_version": 6,
+        "action": "reject",
+        "no_drop": true
+      },
+
+      // LAN-01：经过 IPv6 拒绝后，仅 IPv4 非公网目标优先直连。
+      // 这是有意的局域网安全策略例外；后续 DoT/QUIC/STUN 拒绝不会覆盖这里。
+      {
+        "ip_is_private": true,
+        "action": "route",
+        "outbound": "direct"
+      },
+
+      // SEC-03：沿用官方示例，限制 TCP/UDP 853、UDP 443、可识别 STUN。
+      // 不等于阻断任意 DoH、非标准端口加密 DNS 或全部 WebRTC；
+      // 可能影响 ChatGPT Voice、视频会议等业务，chatgpt-voice IP 规则不覆盖此拒绝。
+      {
+        "type": "logical",
+        "mode": "or",
+        "rules": [
+          {
+            "port": 853
+          },
+          {
+            "network": "udp",
+            "port": 443
+          },
+          {
+            "protocol": "stun"
+          }
+        ],
+        "action": "reject"
+      },
+
+      // LAN-02：DNS 和 Route 复用 local-names。真实私有 IP 已在前面直连；
+      // 这里保留内部命名空间的直连策略（若解析为公网 IPv4 也会直连，请信任当前网络）。
+      // TUN + Real IP 已有目标 IP，不额外执行无条件 resolve。
+      {
+        "rule_set": "local-names",
+        "action": "route",
+        "outbound": "direct"
+      },
+
+      // AI：专用代理组优先于普通用户策略；chatgpt-voice 是目标 IP 集。
+      // 注意：前面的安全拒绝规则仍可能影响语音业务；此处不覆盖该安全策略。
+      {
+        "rule_set": ["openai", "anthropic", "google-deepmind", "chatgpt-voice"],
+        "action": "route",
+        "outbound": "dmit-vps"
+      },
+
+      // ==================== 用户自定义业务 Route Policy（必选） ====================
+      // 在此添加具体业务分流，用户可直接写域名/IP 条件，或引用公共/自定义规则集。
+      // 自定义业务优先于固定动作型与国内外通用分流，不能覆盖前面的 IPv6、局域网、
+      // 安全和 AI 策略。多条终结性规则按顺序匹配；注意应用规则集间的交集。
+      // 示例（非有效规则）：
+      // { "rule_set": "my-service", "action": "route", "outbound": "MyService" },
+      // 可选用 direct、proxy、现有代理组、节点，或 outbounds 扩展区中新建的 Selector。
+      // DNS Policy 可选且独立；不会随业务 Selector 自动改变解析出口。
+      // ========================================================================
+
+      // 固定动作型：域名优先于 IP，同类型 proxy 优先于 direct。
+      // 域名能更直接表达 DNS + Route 完整意图；共享 IP 可能对应多个业务。
+      {
+        "rule_set": "custom-proxy-domains",
+        "action": "route",
+        "outbound": "proxy"
+      },
+
+      // 标准直连域名：对应 DNS Policy 已预设 dns-cn。
+      {
+        "rule_set": "custom-direct-domains",
+        "action": "route",
+        "outbound": "direct"
+      },
+
+      // 强制代理 IP：仅匹配连接的目标 IP，不参与 DNS 请求阶段的分流。
+      {
+        "rule_set": "custom-proxy-ips",
+        "action": "route",
+        "outbound": "proxy"
+      },
+
+      // 强制直连 IP：仅匹配连接的目标 IP。更高优先级的规则仍可覆盖此策略。
+      {
+        "rule_set": "custom-direct-ips",
+        "action": "route",
+        "outbound": "direct"
+      },
+
+      // CN：国内域名直连。
+      {
+        "rule_set": "china-domains",
+        "action": "route",
+        "outbound": "direct"
+      },
+
+      // GLOBAL：海外域名代理，优先于通用国内 IP 匹配。
+      {
+        "rule_set": "global",
+        "action": "route",
+        "outbound": "proxy"
+      },
+
+      // CN-IP：未分类业务的目标 IP 属于国内时直连，其余进入 final。
+      // Real IP + TUN 通常已有目标 IP；不额外执行无条件 resolve。
+      {
+        "rule_set": "china-ips",
+        "action": "route",
+        "outbound": "direct"
+      }
+    ],
+    "rule_set": [
+      // LAN 命名空间：单标签或所列后缀（域名类条件 OR）。包含 localhost；
+      // 用于 DNS 和 Route，避免维护两份清单。单标签可能包含裸 TLD 查询，
+      // 内网后缀请按真实使用范围收窄。
+      {
+        "type": "inline",
+        "tag": "local-names",
+        "rules": [
+          {
+            "domain_regex": "^[^.]+\\.?$",
+            "domain_suffix": ["local", "lan", "localdomain", "home.arpa", "internal", "intranet"]
+          }
+        ]
+      },
+      // ==================== 固定动作型 Rule Set Placeholder ====================
+      // 只填入有 ECH 误分流证据的域名，例如历史案例 javdb.com；默认不包含个人域名。
+      // a^ 是永不匹配的占位；Inline Rule Set 不接受空 rules。填充时替换为真实域名条件。
+      {
+        "type": "inline",
+        "tag": "ech-sensitive",
+        "rules": [
+          {
+            "domain_regex": ["a^"]
+          }
+        ]
+      },
+
+      // 仅域名条件；预定义 dns-cn + direct。
+      // a^ 是永不匹配的占位；Inline Rule Set 不接受空 rules。填充时替换为真实域名条件。
+      {
+        "type": "inline",
+        "tag": "custom-direct-domains",
+        "rules": [
+          {
+            "domain_regex": ["a^"]
+          }
+        ]
+      },
+
+      // 仅 IP/CIDR 条件；预定义 direct，不在 DNS Rules 中引用。
+      // a^ 是永不匹配的占位；Inline Rule Set 不接受空 rules。填充时替换整个占位规则，
+      // IP 型占位暂用同一恒假正则，实际内容应改为 ip_cidr。
+      {
+        "type": "inline",
+        "tag": "custom-direct-ips",
+        "rules": [
+          {
+            "domain_regex": ["a^"]
+          }
+        ]
+      },
+
+      // 仅域名条件；预定义 dns-proxy + proxy。
+      // a^ 是永不匹配的占位；Inline Rule Set 不接受空 rules。填充时替换为真实域名条件。
+      {
+        "type": "inline",
+        "tag": "custom-proxy-domains",
+        "rules": [
+          {
+            "domain_regex": ["a^"]
+          }
+        ]
+      },
+
+      // 仅 IP/CIDR 条件；预定义 proxy，不在 DNS Rules 中引用。
+      // a^ 是永不匹配的占位；Inline Rule Set 不接受空 rules。填充时替换整个占位规则，
+      // IP 型占位暂用同一恒假正则，实际内容应改为 ip_cidr。
+      {
+        "type": "inline",
+        "tag": "custom-proxy-ips",
+        "rules": [
+          {
+            "domain_regex": ["a^"]
+          }
+        ]
+      },
+
+      // ==================== 公共远程 Rule Sets ====================
+      // AI 与国内外分类用于通用策略；其他应用集合仅供用户引用，不预设应用出口。
+      // DNS 自定义分流只引用纯域名集合；IP 集仅用于 Route 或显式响应匹配。
+      {
+        "type": "remote",
+        "tag": "anthropic",
+        "format": "binary",
+        "url": "https://raw.githubusercontent.com/wangyingang/sing-box-rule-artifacts/main/stable/anthropic/domains.srs",
+        "http_client": "rule-set-download"
+      },
+      {
+        "type": "remote",
+        "tag": "google-deepmind",
+        "format": "binary",
+        "url": "https://raw.githubusercontent.com/wangyingang/sing-box-rule-artifacts/main/stable/google-deepmind/domains.srs",
+        "http_client": "rule-set-download"
+      },
+      {
+        "type": "remote",
+        "tag": "openai",
+        "format": "binary",
+        "url": "https://raw.githubusercontent.com/wangyingang/sing-box-rule-artifacts/main/stable/openai/domains.srs",
+        "http_client": "rule-set-download"
+      },
+      {
+        "type": "remote",
+        "tag": "chatgpt-voice",
+        "format": "binary",
+        "url": "https://raw.githubusercontent.com/wangyingang/sing-box-rule-artifacts/main/stable/chatgpt-voice/ips.srs",
+        "http_client": "rule-set-download"
+      },
+      {
+        "type": "remote",
+        "tag": "google",
+        "format": "binary",
+        "url": "https://raw.githubusercontent.com/wangyingang/sing-box-rule-artifacts/main/stable/google/domains.srs",
+        "http_client": "rule-set-download"
+      },
+      {
+        "type": "remote",
+        "tag": "apple",
+        "format": "binary",
+        "url": "https://raw.githubusercontent.com/wangyingang/sing-box-rule-artifacts/main/stable/apple/domains.srs",
+        "http_client": "rule-set-download"
+      },
+      {
+        "type": "remote",
+        "tag": "onedrive",
+        "format": "binary",
+        "url": "https://raw.githubusercontent.com/wangyingang/sing-box-rule-artifacts/main/stable/onedrive/domains.srs",
+        "http_client": "rule-set-download"
+      },
+      {
+        "type": "remote",
+        "tag": "github",
+        "format": "binary",
+        "url": "https://raw.githubusercontent.com/wangyingang/sing-box-rule-artifacts/main/stable/github/domains.srs",
+        "http_client": "rule-set-download"
+      },
+      {
+        "type": "remote",
+        "tag": "youtube",
+        "format": "binary",
+        "url": "https://raw.githubusercontent.com/wangyingang/sing-box-rule-artifacts/main/stable/youtube/domains.srs",
+        "http_client": "rule-set-download"
+      },
+      {
+        "type": "remote",
+        "tag": "microsoft",
+        "format": "binary",
+        "url": "https://raw.githubusercontent.com/wangyingang/sing-box-rule-artifacts/main/stable/microsoft/domains.srs",
+        "http_client": "rule-set-download"
+      },
+      {
+        "type": "remote",
+        "tag": "docker",
+        "format": "binary",
+        "url": "https://raw.githubusercontent.com/wangyingang/sing-box-rule-artifacts/main/stable/docker/domains.srs",
+        "http_client": "rule-set-download"
+      },
+      {
+        "type": "remote",
+        "tag": "china-ips",
+        "format": "binary",
+        "url": "https://raw.githubusercontent.com/wangyingang/sing-box-rule-artifacts/main/stable/china-ips/ips.srs",
+        "http_client": "rule-set-download"
+      },
+      {
+        "type": "remote",
+        "tag": "china-domains",
+        "format": "binary",
+        "url": "https://raw.githubusercontent.com/wangyingang/sing-box-rule-artifacts/main/stable/china-domains/domains.srs",
+        "http_client": "rule-set-download"
+      },
+      {
+        "type": "remote",
+        "tag": "global",
+        "format": "binary",
+        "url": "https://raw.githubusercontent.com/wangyingang/sing-box-rule-artifacts/main/stable/global/domains.srs",
+        "http_client": "rule-set-download"
+      }
+      // ==================== 用户自定义 Rule Sets ====================
+      // 新增条目时为前一条资源补逗号。Tag 自由命名但须在 Rule Set 内唯一，
+      // 不与公共资源或固定占位冲突。纯域名集合可在 DNS 和 Route 复用；
+      // IP/混合集仅用于用户业务 Route。已有公共 Rule Set 满足需求时直接引用，
+      // 不必为每个业务重新声明一份。示例（非有效资源）：
+      // { "type": "inline", "tag": "my-service", "rules": [
+      //   { "domain_suffix": ["service.example.com"] }
+      // ] }
+      // ==============================================================
+    ],
+    // 保留 final selector（默认 proxy）；只影响尚未分类的 IPv4。
+    "final": "final",
+    "auto_detect_interface": true,
+    // Bootstrap：内部拨号/代理节点域名使用国内 DoH；不经过代理 DNS，避免循环依赖。
+    // 这会向国内解析器披露节点域名；节点使用 IP 可减少这类查询。
+    "default_domain_resolver": "dns-cn",
+    "default_http_client": "rule-set-download"
+  },
+  "services": [
+    {
+      "type": "api",
+      "tag": "api",
+      "listen": "127.0.0.1",
+      "listen_port": 9090,
+      "dashboard": {
+        "enabled": true,
+        "path": "dashboard",
+        "http_client": "rule-set-download"
+      }
+    }
+  ],
+  "experimental": {
+    // 保留持久化 DNS 缓存；局域网禁用缓存，ECS 与首次 evaluate 只禁用 Optimistic Cache。
+    // cache_file 同时用于支持 Selector 选择持久化；Tag 变化可能导致旧记录失效。
+    "cache_file": {
+      "enabled": true,
+      "store_dns": true
+    }
+    // 保留基准 Clash API 模式声明（Rule）；不实现 Direct/Global 动态模式分流。
+    // 原生 API Service / Dashboard 配置仍保留。
+    // "clash_api": {
+    //   "default_mode": "rule"
+    // }
+  }
+}
