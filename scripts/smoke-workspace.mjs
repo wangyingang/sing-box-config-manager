@@ -15,6 +15,9 @@ const bundledSchema = createRequire(pipelineEntry).resolve('#rule-subscription-v
 assert.equal(bundledSchema, fileURLToPath(new URL('../' + schemaName, pipelineEntry)));
 assert.deepEqual(await readFile(bundledSchema), await readFile(join(compiler, schemaName)));
 await import(pipelineEntry.href);
+// Exercise the Compiler's built public entry without permission to start native binaries.
+execFileSync(process.execPath, ['--permission', '--allow-fs-read=*',
+  join(compiler, 'test/package/dns-unsupported-coverage.test.mjs')], { cwd: compiler, stdio: 'inherit' });
 // Temporary consumer files resolve through the Web App's actual workspace dependency.
 const temporary = await mkdtemp(join(web, '.workspace-smoke-'));
 const name = '@sing-box-config-manager/config-compiler';

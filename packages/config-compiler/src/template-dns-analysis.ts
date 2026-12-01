@@ -261,10 +261,13 @@ function describeCoverage(rules: readonly DnsRule[], servers: readonly Obj[]) {
     const keys = match === true ? [] : [...match.keys()];
     const outcome = finishRule(index, rule, noResponses);
     const invalid = errors.length > 0;
+    // Ordinary evaluate and route-options continue; unsupported options/actions stop the known path.
+    const uncertain = outcome.kind === 'unsupported' && (rule.option !== undefined
+      || (rule.action.action !== 'evaluate' && rule.action.action !== 'route-options'));
     if (!invalid && source.kind === 'business') {
       const blockers = keys.map(key => blocked.get(key) ?? unconditionalBlocker);
       if (!rule.exhaustiveCoverage) blockers.push(unconditionalBlocker);
-      // Invalid rules also stop their matching paths, even though they cannot be cited as covering rules.
+      // Invalid or uncertain rules stop known paths without proving a covering rule.
       if (blockers.length && blockers.every(blocker => blocker !== undefined)) unreachable.add(index);
       const coveringRuleIndexes = blockers.map(blocker => blocker?.coveringRule);
       const by = [...new Set(coveringRuleIndexes.flatMap(rule => rule === undefined ? [] : [rule]))].sort((a, b) => a - b);
@@ -278,12 +281,12 @@ function describeCoverage(rules: readonly DnsRule[], servers: readonly Obj[]) {
         coverage.push({ kind, business: source, by, server, message });
       }
     }
-    // A matching invalid rule stops the branch without providing a coverage source.
+    // Matching invalid or uncertain rules stop the known branch without providing a coverage source.
     // An unguarded respond ends the query whether or not there is a saved response.
-    const terminal = invalid || outcome.kind === 'reject' || outcome.kind === 'predefined' || outcome.kind === 'missing-response'
+    const terminal = invalid || uncertain || outcome.kind === 'reject' || outcome.kind === 'predefined' || outcome.kind === 'missing-response'
       || (outcome.kind === 'route' && terminalServers.has(outcome.server));
     if (terminal && unconditionalBlocker === undefined) {
-      const blocker: CoverageBlocker = { coveringRule: invalid ? undefined : index };
+      const blocker: CoverageBlocker = { coveringRule: invalid || uncertain ? undefined : index };
       if (unconditional) unconditionalBlocker = blocker;
       for (const key of keys) if (!blocked.has(key)) blocked.set(key, blocker);
     }
