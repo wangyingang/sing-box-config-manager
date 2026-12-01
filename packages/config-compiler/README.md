@@ -35,7 +35,7 @@ if (result.ok) {
 - `platforms` 为 `null` 时，模板适用于任意目标平台。两个平台标记都接受以空白或逗号分隔的公开平台 ID，拼写错误会定位到相应标记行。
 - `proxyGroups` 列出模板的 `selector`、`urltest` 及成员追加权限。`inlineRuleSets` 列出开放填写的内联集合和 `domain` 或 `ip` 用途。
 - `dnsRules` 和 `routeRules` 为 `null` 时，该规则数组未开放业务插入。开放时，`index` 是标记前已有的模板规则数。
-- `requiredOutbounds` 按字段值归并待填项。每处引用有字段位置及适用平台，取文件头和所在 Route 规则适用范围的交集。`null` 表示没有平台限制，空数组表示该引用在声明范围内不会生效。
+- `requiredOutbounds` 按字段值归并待填项。每处引用有字段位置及适用平台。位于 Route 规则或规则集声明内的引用继承该对象的 `@platforms`，并与文件头的适用平台取交集。`null` 表示没有平台限制，空数组表示该引用在声明范围内不会生效。
 - `platformRestrictions` 列出规则和规则集上的平台声明，`ecsRules` 给出成对标记的 DNS 规则位置。
 
 标记采用独占一行的 `//` 注释。位置包含 JSON Pointer 和从 1 开始的行列，重复字段或标记的诊断还包含首次位置 `first`。读取只需要 JSONC 原文，可离线执行。标记位置和语义见[模板作者开放什么](../../docs/architecture/config-compiler-redesign-stage-2.md#模板作者开放什么)。
@@ -200,6 +200,7 @@ const businesses: TemplateBusiness[] = [{
 
 - 模板固定规则按本地 tag 引用 `route.rule_set` 中显式声明的集合。对于从目录选用的同一稳定 SRS 地址，Compiler 复用模板本地 tag 和已有下载设置。模板没有声明时，按首个生效选择的 tag 生成一份远程声明。
 - DNS 请求分流可以组合多个纯域名规则集和自填域名，任一项命中即可采用该业务的 DNS 动作。Route 支持 IP 集和混合集。模板 DNS 规则含 `match_response` 时，也可使用 IP 集匹配响应地址。
+- 模板用不同本地 tag 声明同一稳定 SRS 地址时，如果下载设置相同，且两份声明都适用于当前目标平台，Compiler 会合并它们，保留其中一个原有 tag，并让各规则引用保留下来的声明，不改变规则顺序和动作。
 - Compiler 根据生效规则和 TUN 的 `route_address_set`、`route_exclude_address_set` 引用决定保留的声明。不同声明占用同一 tag 且都被引用时，诊断列出保留两份声明的规则或业务，并阻止导出。
 
 ### 为公共规则集选择下载客户端
@@ -249,7 +250,8 @@ if (report.status === 'analyzed') {
 
 - `steps` 记录分支的假设，包括原生条件是否匹配、哪条 `evaluate` 得到了可用响应。响应条件会指向对应查询的规则、服务器和 tag。是否匹配取决于请求、响应和规则集内容，检查不会发起 DNS 查询或下载规则集。
 - `outcome.query` 指出 `respond` 返回哪次查询的响应。索引从 0 开始，`skipsFrom` 指向终结动作后第一个跳过的位置。模板只检查响应存在时，`NXDOMAIN` 等 RCODE 也可返回。
-- 命中错误规则时，`invalid-rule` 提供原诊断。命中推演尚未支持的动作或并行选项时，`unsupported` 标明能推演到的最后一条规则。两种情况下，未命中分支继续检查。没有有效模板预览时，`status: 'unavailable'` 提供展开诊断。
+- `coverage` 报告可证明的精确域名覆盖。`by` 是在 `rules` 中终结这些域名查询的前序规则索引，可据此定位模板原文或前序业务。`business` 标识受影响的业务，`server` 是它选择的 DNS 服务器 tag，拒绝查询时为 `null`。完全覆盖时无法由该业务选中此服务器。部分覆盖时，可从分支查看其余域名的去向。覆盖提示允许配置通过校验后导出。
+- 命中错误规则时，`invalid-rule` 提供原诊断。命中推演尚未支持的动作或并行选项时，`unsupported` 标明能推演到的最后一条规则。两种情况下，未命中分支继续检查。目录 ID 缺失时，匹配步骤以 `unresolvedRuleSets: true` 标记无法完整展开的条件。同名规则集发生冲突时，两项引用仍可分别命中。没有有效模板预览时，`status: 'unavailable'` 提供展开诊断。
 - 每次调用 `branches()` 都从第一条分支开始，调用方可逐条读取。分支较多时，可暂停迭代并在之后继续。DNS 推演独立于 Route 和导出校验。
 
 ## 从配置选择到完整配置

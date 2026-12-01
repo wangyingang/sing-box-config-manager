@@ -72,6 +72,71 @@ test('validates a newly declared DNS server even when no rule references it', ()
     diagnostic.code === 'DNS_SERVER_ADDRESS_REQUIRED' && diagnostic.path === '/dns/servers/3/server'));
 });
 
+test('reports an unused DNS server reference to a missing endpoint', () => {
+  const server = { type: 'tailscale', tag: 'resolver', endpoint: 'vpn' };
+  const expansion = expandTemplate({
+    template: '// @sing-box-version 1.14\n{}',
+    platform: input.platform,
+    target: input.target,
+    userDnsServers: [server],
+  });
+
+  assert.deepEqual(expansion.preview.dnsServers[0], server);
+  const diagnostic = expansion.diagnostics.find(d => d.path === '/dns/servers/0/endpoint');
+  assert.equal(diagnostic?.code, 'REFERENCE_MISSING');
+  assert.match(diagnostic.message, /endpoint.*"vpn".*不存在/);
+  assert.equal(expansion.exportConfig().ok, false);
+});
+
+test('rejects an outbound tag used as a DNS endpoint reference', () => {
+  const server = { type: 'tailscale', tag: 'resolver', endpoint: 'vpn' };
+  const expansion = expandTemplate({
+    template: '// @sing-box-version 1.14\n{"outbounds":[{"type":"direct","tag":"vpn"}]}',
+    platform: input.platform,
+    target: input.target,
+    userDnsServers: [server],
+  });
+
+  assert.deepEqual(expansion.preview.dnsServers[0], server);
+  const diagnostic = expansion.diagnostics.find(d => d.path === '/dns/servers/0/endpoint');
+  assert.equal(diagnostic?.code, 'REFERENCE_TYPE_INVALID');
+  assert.match(diagnostic.message, /"vpn".*tailscale endpoint/);
+  assert.equal(expansion.exportConfig().ok, false);
+});
+
+test('requires an endpoint of the matching protocol even for an unused DNS server', async t => {
+  for (const [type, wrongType, matchingType] of [
+    ['tailscale', 'wireguard', 'tailscale'],
+    ['openconnect', 'tailscale', 'openconnect'],
+    ['openvpn', 'openvpn-server', 'openvpn-client'],
+  ]) {
+    await t.test(type, () => {
+      const local = { type: 'local', tag: 'dns-local' };
+      const server = { type, tag: 'resolver', endpoint: 'vpn' };
+      const expand = (endpointType: string) => expandTemplate({
+        template: '// @sing-box-version 1.14\n' + JSON.stringify({
+          dns: { servers: [local] },
+          endpoints: [{ type: endpointType, tag: 'vpn' }],
+        }),
+        platform: input.platform,
+        target: input.target,
+        userDnsServers: [server],
+      });
+
+      const wrong = expand(wrongType);
+      assert.deepEqual(wrong.preview.dnsServers, [local, server]);
+      const diagnostic = wrong.diagnostics.find(d => d.path === '/dns/servers/1/endpoint');
+      assert.equal(diagnostic?.code, 'REFERENCE_TYPE_INVALID');
+      assert.ok(diagnostic.message.includes(matchingType + ' endpoint'));
+      assert.equal(wrong.exportConfig().ok, false);
+
+      const fixed = expand(matchingType).exportConfig();
+      assert.ok(fixed.ok, JSON.stringify(fixed.diagnostics));
+      assert.deepEqual(JSON.parse(fixed.value.json).dns.servers, [local, server]);
+    });
+  }
+});
+
 test('keeps the template first DNS server as the implicit default and preserves an explicit override', () => {
   const independent = {
     ...input,
