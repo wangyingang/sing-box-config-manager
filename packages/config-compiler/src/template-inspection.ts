@@ -2,6 +2,7 @@ import { findNodeAtLocation, findNodeAtOffset, getNodePath, getNodeValue, type J
 import { inlineRuleSetTag, isInlineRuleSetType } from './template-inline-rule-sets.js';
 import { missingTemplateRuleSets } from './template-rule-sets.js';
 import type { Obj } from './types.js';
+import { templatePlatformDiagnostics } from './template-platforms.js';
 import { isTargetPlatform, type TargetPlatform } from './target-platform.js';
 import { parseTemplateJsonc, pointer, type TemplateDiagnostic, type TemplateDirective, type TemplateLocation } from './template-jsonc.js';
 
@@ -146,16 +147,14 @@ export function isOutboundReferenceField(
 export function inspectTemplate(source: string): TemplateInspectionResult {
   const result = readTemplate(source);
   if (!result.ok) return result;
-  const missing = missingTemplateRuleSets(getNodeValue(result.root) as Obj);
-  if (missing.length) {
-    const diagnostics = missing.map(diagnostic => {
-      const path = diagnostic.path.slice(1).split('/').map(part => /^\d+$/.test(part) ? Number(part) : part);
-      const node = findNodeAtLocation(result.root, path);
-      return { ...diagnostic, ...result.locate(diagnostic.path, node?.offset ?? result.root.offset) };
-    });
-    return { ok: false, diagnostics };
+  const diagnostics = templatePlatformDiagnostics(result.root, result.value, result.locate);
+  for (const diagnostic of missingTemplateRuleSets(getNodeValue(result.root) as Obj)) {
+    const path = diagnostic.path.slice(1).split('/').map(part => /^\d+$/.test(part) ? Number(part) : part);
+    const node = findNodeAtLocation(result.root, path);
+    diagnostics.push({ ...diagnostic, ...result.locate(diagnostic.path, node?.offset ?? result.root.offset) });
   }
-  return { ok: true, value: result.value, diagnostics: result.diagnostics };
+  if (diagnostics.some(diagnostic => diagnostic.severity === 'error')) return { ok: false, diagnostics };
+  return { ok: true, value: result.value, diagnostics };
 }
 
 export function readTemplate(source: string): TemplateInspectionResult &
