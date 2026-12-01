@@ -2,7 +2,7 @@ import type { TemplateBusinessRuleSource } from './template-businesses.js';
 import type { TemplateExpansionDiagnostic, TemplateRulePreview } from './template-expansion.js';
 import { afterInvalidMatches, anyRouteMatch, implies, knownOverlap, routeMatch, type RouteMatch } from './template-route-match.js';
 import {
-  referencedRuleSetTags, routeRuleSetConditions, ruleSetConflictDiagnostics, ruleSetSchemaErrors, type RuleSetConflicts,
+  referencedRuleSetTags, routeRuleSetConditions, ruleSetConflictDiagnostics, ruleSetErrors, type RuleSetConflicts, type RuleSetOrigins,
 } from './template-rule-sets.js';
 import type { Json } from './types.js';
 
@@ -98,11 +98,11 @@ function describeCoverage(rule: Rule, predecessors: readonly Rule[]): TemplateRo
 export function analyzeTemplateRoute(
   preview: readonly TemplateRulePreview[], diagnostics: readonly TemplateExpansionDiagnostic[],
   outboundTypes: ReadonlyMap<string, string>, fallback: TemplateRouteOutbound | null,
-  ruleSets: { declarations: Json | undefined; unavailable: ReadonlySet<string>; conflicts: RuleSetConflicts;
+  ruleSets: { declarations: Json | undefined; origins: RuleSetOrigins; unavailable: ReadonlySet<string>; conflicts: RuleSetConflicts;
     nativeReferenceFields: boolean },
 ): TemplateRouteAnalysis {
   const outbound = (tag: string): TemplateRouteOutbound => ({ tag, type: outboundTypes.get(tag) ?? null });
-  const invalidRuleSets = ruleSetSchemaErrors(ruleSets.declarations, diagnostics);
+  const invalidRuleSets = ruleSetErrors(ruleSets.declarations, ruleSets.origins, diagnostics);
   const rules: Rule[] = preview.map((rule, index) => {
     const conditions = ruleSets.nativeReferenceFields ? routeRuleSetConditions(rule.conditions) : rule.conditions;
     const tags = referencedRuleSetTags(conditions, 'route');

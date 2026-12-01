@@ -2,7 +2,7 @@ import { canonical, object, objects, strings } from './json.js';
 import type { TemplateBusinessRuleSource } from './template-businesses.js';
 import type { TemplateExpansionDiagnostic, TemplateRulePreview } from './template-expansion.js';
 import {
-  referencedRuleSetTags, ruleSetConflictDiagnostics, ruleSetSchemaErrors, type RuleSetConflicts,
+  referencedRuleSetTags, ruleSetConflictDiagnostics, ruleSetErrors, type RuleSetConflicts, type RuleSetOrigins,
 } from './template-rule-sets.js';
 import type { Json, Obj } from './types.js';
 
@@ -315,10 +315,11 @@ function finishRule(rule: number, entry: DnsRule, responses: Responses): Templat
 
 export function analyzeTemplateDns(
   dns: Json | undefined, rules: readonly TemplateRulePreview[], rulesPath: string,
-  diagnostics: readonly TemplateExpansionDiagnostic[], ruleSets: { declarations: Json | undefined; conflicts: RuleSetConflicts },
+  diagnostics: readonly TemplateExpansionDiagnostic[],
+  ruleSets: { declarations: Json | undefined; origins: RuleSetOrigins; conflicts: RuleSetConflicts },
 ): TemplateDnsAnalysis {
   const { declarations, conflicts } = ruleSets;
-  const invalidRuleSets = ruleSetSchemaErrors(declarations, diagnostics);
+  const invalidRuleSets = ruleSetErrors(declarations, ruleSets.origins, diagnostics);
   const servers = objects(object(dns) ? dns.servers : undefined);
   const final = object(dns) ? dns.final || servers[0]?.tag : undefined;
   const entries = rules.map((rule, index): DnsRule => {
