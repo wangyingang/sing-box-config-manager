@@ -18,18 +18,20 @@ export interface TemplatePublicRuleSet {
 
 type RuleSetUsage = 'dns-query' | 'dns-response' | 'dns-source' | 'route' | 'tun-address';
 type Reference = { tag: string; path: string; usage: RuleSetUsage };
+type TemplateReference = Reference & { replaceTag(tag: string): void };
 type Path = (string | number)[];
 
-function collectReferences(value: Json | undefined, path: Path, usage: RuleSetUsage): Reference[] {
+function collectReferences(owner: Obj, field: string, path: Path, usage: RuleSetUsage): TemplateReference[] {
+  const value = owner[field];
   if (!Array.isArray(value)) return typeof value === 'string' && value
-    ? [{ tag: value, path: pointer(path), usage }] : [];
+    ? [{ tag: value, path: pointer([...path, field]), usage, replaceTag: tag => { owner[field] = tag; } }] : [];
   return value.flatMap((tag, index) => typeof tag === 'string' && tag
-    ? [{ tag, path: pointer([...path, index]), usage }] : []);
+    ? [{ tag, path: pointer([...path, field, index]), usage, replaceTag: replacement => { value[index] = replacement; } }] : []);
 }
 
 /** Known native consumers only. A matching tag in another field carries no reference semantics. */
-export function templateRuleSetReferences(config: Obj, inactive: ReadonlySet<string> = new Set()): Reference[] {
-  function ruleReferences(rule: Json, path: Path, section: 'dns' | 'route'): Reference[] {
+function templateRuleSetReferences(config: Obj, inactive: ReadonlySet<string> = new Set()): TemplateReference[] {
+  function ruleReferences(rule: Json, path: Path, section: 'dns' | 'route'): TemplateReference[] {
     if (!object(rule)) return [];
     if (rule.type === 'logical') {
       return Array.isArray(rule.rules)
@@ -38,10 +40,10 @@ export function templateRuleSetReferences(config: Obj, inactive: ReadonlySet<str
     const response = rule.match_response === true || typeof rule.match_response === 'string' && rule.match_response !== '';
     const usage = section === 'route' ? 'route'
       : rule.rule_set_ip_cidr_match_source === true ? 'dns-source' : response ? 'dns-response' : 'dns-query';
-    return collectReferences(rule.rule_set, [...path, 'rule_set'], usage);
+    return collectReferences(rule, 'rule_set', path, usage);
   }
 
-  const references: Reference[] = [];
+  const references: TemplateReference[] = [];
   for (const section of ['dns', 'route'] as const) {
     const options = config[section];
     if (!object(options) || !Array.isArray(options.rules)) continue;
@@ -54,7 +56,7 @@ export function templateRuleSetReferences(config: Obj, inactive: ReadonlySet<str
     for (const [index, inbound] of config.inbounds.entries()) {
       if (!object(inbound) || inbound.type !== 'tun') continue;
       for (const field of ['route_address_set', 'route_exclude_address_set']) {
-        references.push(...collectReferences(inbound[field], ['inbounds', index, field], 'tun-address'));
+        references.push(...collectReferences(inbound, field, ['inbounds', index], 'tun-address'));
       }
     }
   }
@@ -81,6 +83,7 @@ type Declaration = {
   path: string;
   url?: string;
   signature?: string;
+  srsSignature?: string;
   containsDestinationIP?: boolean;
   domainOnly?: boolean;
   platforms?: readonly TargetPlatform[];
@@ -109,14 +112,25 @@ function containsDestinationIP(rules: Json | undefined): boolean {
     : strings(rule.ip_cidr).length > 0 || strings(rule.ip_set).length > 0);
 }
 
-function effectiveDefinition(definition: Obj, tag: string): Obj {
-  const effective: Obj = { ...definition, tag };
+function effectiveContent(definition: Obj, tag: string): Obj {
+  const { tag: _tag, ...effective } = definition;
   const fields = definition.type === 'remote' ? ['url', 'initial_path'] : definition.type === 'local' ? ['path'] : [];
   for (const field of fields) {
     const value = definition[field];
     if (typeof value === 'string') effective[field] = value.replaceAll('{tag}', () => tag);
   }
   return effective;
+}
+
+function hasBinaryFormat({ format, url }: Obj): boolean {
+  if (format !== undefined) return format === 'binary';
+  if (typeof url !== 'string') return false;
+  try {
+    // Native format inference uses the original URL path, before replacing {tag}.
+    return decodeURIComponent(new URL(url).pathname).endsWith('.srs');
+  } catch {
+    return false;
+  }
 }
 
 export function resolveTemplateRuleSets(
@@ -178,12 +192,14 @@ export function resolveTemplateRuleSets(
     const platformSet = platforms ? [...platforms].sort() : null;
     for (const [tagIndex, tag] of nativeTags.entries()) {
       if (typeof tag !== 'string' || !tag) continue;
-      const effective = effectiveDefinition(definition, tag);
+      const effective = effectiveContent(definition, tag);
       const url = effective.type === 'remote' && effective.format !== 'source' && typeof effective.url === 'string'
         ? effective.url : undefined;
       const signature = isJson(effective) ? canonical([effective, platformSet, requiredFields]) : undefined;
+      const srsSignature = url && signature !== undefined && hasBinaryFormat(definition)
+        ? canonical([{ ...effective, format: 'binary' }, requiredFields]) : undefined;
       register({
-        definition, tag, url, signature, containsDestinationIP: inlineIP, domainOnly, platforms,
+        definition, tag, url, signature, srsSignature, containsDestinationIP: inlineIP, domainOnly, platforms,
         path: `${path}/tag${arrayTag ? `/${tagIndex}` : ''}`,
         origin: { index, ...(arrayTag && { tagIndex }) },
       });
@@ -220,7 +236,8 @@ export function resolveTemplateRuleSets(
     }
   }
 
-  for (const reference of templateRuleSetReferences(config, inactive)) {
+  const templateReferences = templateRuleSetReferences(config, inactive);
+  for (const reference of templateReferences) {
     const declarations = byTag.get(reference.tag);
     if (!declarations) report(missingDeclaration(reference));
     else for (const declaration of declarations) use(declaration, reference);
@@ -229,7 +246,7 @@ export function resolveTemplateRuleSets(
   // A fixed template rule must name a template declaration. User declarations enter the lookup after that check.
   for (const { definition, userInlineIndex } of userInlineRuleSets) {
     const [tag] = strings(definition.tag);
-    const effective = effectiveDefinition(definition, tag);
+    const effective = effectiveContent(definition, tag);
     register({
       definition, tag, signature: isJson(effective) ? canonical([effective, null, []]) : undefined,
       containsDestinationIP: containsDestinationIP(definition.rules),
@@ -340,6 +357,30 @@ export function resolveTemplateRuleSets(
       report(diagnostic);
       conflicts.set(declaration.tag, diagnostic);
     } else retainedByTag.set(declaration.tag, { path: declaration.path, refs });
+  }
+
+  // Only merge unambiguous, used template declarations. The first use picks an existing tag.
+  const remoteTagsBySignature = new Map<string, string>();
+  const aliases = new Map<string, string>();
+  for (const declaration of used.keys()) {
+    const { tag, srsSignature, platforms } = declaration;
+    if (srsSignature === undefined || conflicts.has(tag) || platforms && !platforms.includes(platform)) continue;
+    const retained = remoteTagsBySignature.get(srsSignature);
+    if (retained === undefined) remoteTagsBySignature.set(srsSignature, tag);
+    else aliases.set(tag, retained);
+  }
+  if (aliases.size > 0) {
+    for (const reference of templateReferences) {
+      const tag = aliases.get(reference.tag);
+      if (tag !== undefined) reference.replaceTag(tag);
+    }
+    for (const [path, tags] of businessTags) {
+      businessTags.set(path, [...new Set(tags.map(tag => aliases.get(tag) ?? tag))]);
+    }
+  }
+
+  for (const declaration of used.keys()) {
+    if (aliases.has(declaration.tag)) continue;
     if ('index' in declaration.origin) {
       const { index, tagIndex } = declaration.origin;
       const retained = retainedTemplate.get(index) ?? [];
