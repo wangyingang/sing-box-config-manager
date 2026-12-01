@@ -1,0 +1,70 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { expandTemplate } from '../src/index.js';
+import { ecsInput } from './template-ecs-fixture.js';
+
+const domain = { domain: 'extra.example', action: 'reject' };
+const ruleSet = { rule_set: 'work-sites', action: 'reject' };
+const exact = { match: 'domain', value: 'extra.example' } as const;
+const workSites = { type: 'inline', tag: 'work-sites', rules: [{ domain: 'inside.example' }] };
+
+for (const { name, prefix, domains = [exact], sets = [workSites], coverage, chosen } of [
+  { name: 'no earlier rejection', prefix: [], coverage: [], chosen: true },
+  { name: 'a rejection for the exact domain', prefix: [domain], coverage: [{ kind: 'partial', by: [0] }], chosen: true },
+  { name: 'rejections for both alternatives', prefix: [domain, ruleSet], coverage: [{ kind: 'full', by: [0, 1] }], chosen: false },
+  { name: 'an unconditional rejection', prefix: [{ action: 'reject' }], coverage: [{ kind: 'full', by: [0] }], chosen: false },
+  { name: 'separate rejections for multiple exact domains and the rule set',
+    domains: [exact, { match: 'domain', value: 'other.example' }],
+    prefix: [domain, { domain: 'other.example', action: 'reject' }, ruleSet],
+    coverage: [{ kind: 'full', by: [0, 1, 2] }], chosen: false },
+  { name: 'separate rejections for multiple rule sets and the exact domain',
+    sets: [workSites, { type: 'inline', tag: 'partner-sites', rules: [{ domain: 'partner.example' }] }],
+    prefix: [ruleSet, { rule_set: 'partner-sites', action: 'reject' }, domain],
+    coverage: [{ kind: 'full', by: [0, 1, 2] }], chosen: false },
+  { name: 'a rejected rule set and an uncovered domain regex',
+    domains: [{ match: 'domain_regex', value: '^other\\.example$' }],
+    prefix: [ruleSet], coverage: [{ kind: 'partial', by: [0] }], chosen: true },
+] as const) {
+  test(`reports DNS coverage for a business matching a rule set or a domain with ${name}`, () => {
+    const template = `// @sing-box-version 1.14
+{
+  "dns": {
+    "servers": [
+      { "type": "udp", "tag": "normal", "server": "192.0.2.53" },
+      { "type": "udp", "tag": "chosen", "server": "192.0.2.54" }
+    ],
+    "final": "normal",
+    "rules": [
+      ${prefix.map(rule => JSON.stringify(rule)).join(',\n      ')}
+      // @user-dns-rules
+    ]
+  },
+  "outbounds": [{ "type": "direct", "tag": "direct" }],
+  "route": {
+    "rule_set": ${JSON.stringify(sets)},
+    "rules": [
+      // @user-route-rules
+    ]
+  }
+}`;
+    const expansion = expandTemplate({ ...ecsInput, template, businesses: [{
+      id: 'work',
+      dns: { ruleSets: sets.map(set => set.tag), domains, action: { type: 'route', server: 'chosen' } },
+      route: { domains: [exact], action: { type: 'route', outbound: 'direct' } },
+    }] });
+
+    const exported = expansion.exportConfig();
+    assert.ok(exported.ok, JSON.stringify(exported.diagnostics));
+    const report = expansion.analyzeDns();
+    assert.equal(report.status, 'analyzed');
+    const selections = [...report.branches()].filter(({ outcome }) =>
+      outcome.kind === 'route' && outcome.rule === prefix.length && outcome.server === 'chosen');
+    assert.equal(selections.length > 0, chosen);
+    if (coverage[0]?.kind === 'partial') {
+      // The other alternative can select chosen after the first rejection misses.
+      assert.ok(selections.some(({ steps }) => steps.some(step => step.kind === 'match' && step.rule === 0 && !step.matched)));
+    }
+    assert.deepEqual(report.coverage.map(({ kind, by, business, server }) => ({ kind, by, id: business.id, server })),
+      coverage.map(expected => ({ ...expected, id: 'work', server: 'chosen' })));
+  });
+}
