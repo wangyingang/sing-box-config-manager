@@ -1,8 +1,8 @@
-import { object, strings } from './json.js';
 import type { TemplateBusinessRuleSource } from './template-businesses.js';
 import type { TemplateExpansionDiagnostic, TemplateRulePreview } from './template-expansion.js';
 import { anyRouteMatch, implies, knownOverlap, routeMatch, type RouteMatch } from './template-route-match.js';
-import type { Diagnostic, Json } from './types.js';
+import { referencedRuleSetTags, ruleSetConflictDiagnostics, type RuleSetConflicts } from './template-rule-sets.js';
+import type { Json } from './types.js';
 
 export interface TemplateRouteOutbound {
   tag: string;
@@ -55,18 +55,6 @@ function ruleErrors(rule: TemplateRulePreview, index: number, diagnostics: reado
   });
 }
 
-function referencedSets(rule: TemplateRulePreview): string[] {
-  const result = new Set<string>();
-  function visit(conditions: TemplateRulePreview['conditions']) {
-    for (const tag of strings(conditions.rule_set)) result.add(tag);
-    if (conditions.type === 'logical' && Array.isArray(conditions.rules)) {
-      for (const child of conditions.rules) if (object(child)) visit(child);
-    }
-  }
-  visit(rule.conditions);
-  return [...result];
-}
-
 function describeCoverage(rule: Rule, predecessors: readonly Rule[]): TemplateRouteCoverage | undefined {
   const { source } = rule.step.rule;
   if (source.kind !== 'business' || rule.match === false || rule.outcome.kind === 'invalid-rule') return;
@@ -96,20 +84,15 @@ function describeCoverage(rule: Rule, predecessors: readonly Rule[]): TemplateRo
 export function analyzeTemplateRoute(
   preview: readonly TemplateRulePreview[], diagnostics: readonly TemplateExpansionDiagnostic[],
   outboundTypes: ReadonlyMap<string, string>, fallback: TemplateRouteOutbound | null,
-  ruleSets: { unavailable: ReadonlySet<string>; conflicts: ReadonlyMap<string, Diagnostic> },
+  ruleSets: { unavailable: ReadonlySet<string>; conflicts: RuleSetConflicts },
 ): TemplateRouteAnalysis {
   const outbound = (tag: string): TemplateRouteOutbound => ({ tag, type: outboundTypes.get(tag) ?? null });
   const rules: Rule[] = preview.map((rule, index) => {
-    const tags = referencedSets(rule);
-    const errors = ruleErrors(rule, index, diagnostics);
+    const tags = referencedRuleSetTags(rule.conditions, 'route');
     const { source } = rule;
-    for (const tag of tags) {
-      const conflict = ruleSets.conflicts.get(tag);
-      if (!conflict) continue;
-      errors.push(source.kind === 'business' ? { ...source.insertion, ...conflict,
-        path: `${source.path}/publicRuleSets`, business: source }
-        : { ...conflict, ...source.location });
-    }
+    const businessPath = source.kind === 'business' ? `${source.path}/publicRuleSets` : undefined;
+    const errors = [...ruleErrors(rule, index, diagnostics),
+      ...ruleSetConflictDiagnostics(source, tags, ruleSets.conflicts, businessPath)];
     const action = rule.action.action ?? null;
     let outcome: TemplateRouteOutcome;
     if (errors.length) outcome = { kind: 'invalid-rule', diagnostics: errors };
