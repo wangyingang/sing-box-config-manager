@@ -62,6 +62,7 @@ const result = expansion.exportConfig();
 - `preview.dns` 和 `preview.route` 按展开顺序提供规则的匹配条件、动作和来源。目标 Schema 中的 sing-box 动作定义也用于识别模板规则的动作参数。一次展开可直接导出。修改输入后重新调用 `expandTemplate`。
 - `settings.logLevel` 有值时只覆盖 `log.level`。省略该值时跟随模板默认值。配置中的设备证书路径保留原样。
 - 校验错误阻止导出。Schema 诊断的 `path` 指向候选 JSON，存在原文对应位置时同时提供行列。
+- `inspectTemplate` 检查每个适用平台会保留的模板规则，定位不兼容字段和平台。适用性未知的字段会收到提示。`expandTemplate` 检查当前平台保留的规则。目标 Schema 接受但适用性未知的字段原样保留并提示。目标平台超出 `@template-platforms` 时仍可预览，导出会报告错误。
 
 ### 加入出站和填写必选出口
 
@@ -113,6 +114,28 @@ const businesses: TemplateBusiness[] = [{
 - 每项业务提供一个 `route`，可选填 `dns`。将 `enabled` 设为 `false` 会跳过整项业务。两侧分别填写至少一个匹配条件。评估到达该业务规则时，任一条件命中即可应用该侧动作。域名的 `match` 支持 `domain`、`domain_suffix`（默认）和使用 RE2 语法的 `domain_regex`。Route 的 `destinationIPs` 接受 IPv4、IPv6 和 CIDR。
 - Route 的 `outbound` 选择实际节点、代理组或模板直连出站的 tag。DNS 的 `server` 选择实际 DNS 服务器的 tag。两侧都可用 `{ type: 'reject' }`。
 - 业务规则的 `source` 提供 `id`、输入 `path` 和存在时的模板标记位置 `insertion`。错误诊断通过 `business` 提供同一来源。没有插入标记时，对应业务显示在该侧固定规则之后并阻止导出。其余错误业务保留在标记处，修正输入后可重新展开并直接导出。
+
+### 选择平台预设
+
+可用 `route.preset` 传入平台预设的当前内容。例如，给 Android 应用选择一个已有的代理出站：
+
+```ts
+const business: TemplateBusiness = {
+  id: 'chat',
+  route: {
+    preset: {
+      name: '聊天应用',
+      platforms: ['android'],
+      conditions: { package_name: ['example.chat'] },
+    },
+    action: { type: 'route', outbound: 'jms-s1' },
+  },
+};
+```
+
+一份预设提供一套原生应用匹配条件，支持 `process_name`、`process_path`、`process_path_regex`、`package_name` 和 `package_name_regex`。预设条件保留 sing-box 原有的组合语义，与集合、自填 Route 域名和目标 IP 按任一命中组合。DNS 条件仍独立填写。
+
+切换到不支持预设的平台后，该业务保留在预览原位置。诊断提供业务、预设名称及目标平台，导出失败。调用方可传入 `enabled: false`，跳过该业务的 DNS 和 Route 规则。切回适用平台后，调用方可以使用原有条件、出口和顺序显式恢复。
 
 ### 填写并引用内联规则集
 
