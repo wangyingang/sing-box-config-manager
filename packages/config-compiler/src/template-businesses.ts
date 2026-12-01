@@ -15,10 +15,14 @@ export interface TemplateBusiness {
   /** Defaults to enabled. */
   enabled?: boolean;
   dns?: {
+    /** IDs from the public rule set catalog. */
+    publicRuleSets?: readonly string[];
     domains?: readonly TemplateBusinessDomain[];
     action: { type: 'route'; server?: string; removeClientSubnet?: boolean } | { type: 'reject' };
   };
   route: {
+    /** IDs from the public rule set catalog. */
+    publicRuleSets?: readonly string[];
     domains?: readonly TemplateBusinessDomain[];
     destinationIPs?: readonly string[];
     action: { type: 'route'; outbound?: string } | { type: 'reject' };
@@ -35,6 +39,13 @@ export interface TemplateBusinessRuleSource {
 type RuleSection = 'dns' | 'route';
 type BusinessRule = { conditions: Obj; action: Obj; source: TemplateBusinessRuleSource };
 type BusinessDiagnostic = Diagnostic & { business: TemplateBusinessRuleSource };
+
+export function businessRuleSource(
+  id: string, index: number, section: RuleSection, insertion: TemplateRuleInsertion | null,
+): TemplateBusinessRuleSource {
+  return { kind: 'business', id, path: pointer(['businesses', index, section]),
+    ...(insertion && { insertion: insertion.location }) };
+}
 
 function isDestinationIP(value: string): boolean {
   if (value.trim() !== value) return false;
@@ -77,23 +88,26 @@ function businessConditions(
 
 export function expandBusinessRules(
   section: RuleSection, businesses: readonly TemplateBusiness[], insertion: TemplateRuleInsertion | null,
-  targets: ReadonlySet<string>, report: (diagnostic: BusinessDiagnostic) => void,
+  targets: ReadonlySet<string>, ruleSets: ReadonlyMap<string, readonly string[]>, report: (diagnostic: BusinessDiagnostic) => void,
 ): BusinessRule[] {
   const rules: BusinessRule[] = [];
   for (const [index, business] of businesses.entries()) {
     const policy = business[section];
     if (business.enabled === false || !policy) continue;
-    const path = pointer(['businesses', index, section]);
-    const source: TemplateBusinessRuleSource = {
-      kind: 'business', id: business.id, path, ...(insertion && { insertion: insertion.location }),
-    };
+    const source = businessRuleSource(business.id, index, section, insertion);
     function error(code: string, message: string, ...field: (string | number)[]) {
-      report({ severity: 'error', code, path: path + pointer(field), business: source,
+      report({ severity: 'error', code, path: source.path + pointer(field), business: source,
         message: `业务 ${JSON.stringify(business.id)} 的 ${section === 'dns' ? 'DNS' : 'Route'} 规则${message}` });
     }
     if (!insertion) error('BUSINESS_INSERTION_MISSING', `缺少模板插入标记 @user-${section}-rules`);
-    const conditions = businessConditions(policy.domains ?? [], section === 'route' ? business.route.destinationIPs ?? [] : [], error);
-    if (!Object.keys(conditions).length) error('BUSINESS_CONDITIONS_REQUIRED', '至少需要一个匹配条件');
+    const directConditions = businessConditions(policy.domains ?? [], section === 'route' ? business.route.destinationIPs ?? [] : [], error);
+    const tags = ruleSets.get(source.path);
+    const hasDirectConditions = Object.keys(directConditions).length > 0;
+    const conditions: Obj = tags?.length
+      ? hasDirectConditions ? { type: 'logical', mode: 'or', rules: [{ rule_set: [...tags] }, directConditions] }
+        : { rule_set: [...tags] }
+      : directConditions;
+    if (!hasDirectConditions && !policy.publicRuleSets?.length) error('BUSINESS_CONDITIONS_REQUIRED', '至少需要一个匹配条件');
 
     const { action: choice } = policy;
     const action: Obj = { action: choice.type };
