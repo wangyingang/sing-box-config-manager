@@ -85,6 +85,11 @@ const expansion = expandTemplate({
 - `outboundSelections` 以 `@require-outbound` 的名字为键。同名的生效引用共用一次显式选择。可从 `preview.requiredOutbounds` 查看选择及各处原文位置，尚未选择时 `selectedTag` 为 `null`。选择后，在 Route 规则预览中可看到实际出口 tag。
 - `preview.outbounds` 提供展开后的有序出站定义，包含输入的连接参数。`preview.defaultOutbound` 提供 `route.final` 或首个配置出站的实际 tag，两者都未设置时为 `null`。组可通往直连时，诊断显示一条具体路径，其他校验通过后仍可导出。
 
+### 加入 DNS 服务器并检查依赖
+
+`expandTemplate` 的 `userDnsServers` 接受带本地 tag 的完整 DNS 服务器定义。Compiler 按给定顺序追加到 `dns.servers`，保留模板已有的服务器顺序、`dns.final` 和 DNS 规则。模板未指定服务器时，追加用户定义会显式保留 sing-box 原有的本地 DNS 默认值。规则可按 tag 复用同一服务器。即使没有规则引用，服务器也会保留在 `preview.dnsServers` 和通过校验的导出配置中。
+
+Compiler 使用展开后的服务器解析引用、出站和组成员检查 DNS 依赖。即使默认成员 A 使用 IP 建连，只要选择 B 时会形成循环，`diagnostics` 就会返回 `DNS_DEPENDENCY_CYCLE`，列出触发的组成员、依赖路径和相应字段位置，并阻止导出。修正引用后可重新展开并直接导出。检查在内存中完成，无需发起查询或运行 sing-box。
 ### 按业务顺序插入 DNS 和 Route
 
 模板可以分别在 `dns.rules` 和 `route.rules` 中标记 `@user-dns-rules` 和 `@user-route-rules`。通过 `expandTemplate` 的 `businesses` 传入有序的 `TemplateBusiness[]`。例如，模板提供 `dns-proxy`，本次出站包含 `jms-s1` 时，可以传入：
@@ -115,7 +120,7 @@ const businesses: TemplateBusiness[] = [{
 - ECS 已启用、网段可用且两条 `@with-ecs` 规则均适用于目标平台时，预览和导出保留整对规则。Compiler 只在二次 `evaluate` 上写入 `client_subnet`，同时移除该规则上与之冲突的 `remove_client_subnet: true`。
 - ECS 关闭、网段缺失或配对规则不适用于目标平台时，预览和导出省略整对规则。保留模板的首次查询、响应和回退，也保留其余规则原有的 `remove_client_subnet` 选择。
 - DNS 业务指定服务器时，可在 `businesses[].dns.action` 设置 `removeClientSubnet: true` 移除请求自带的 ECS。省略或设为 `false` 时，预览和导出省略 `remove_client_subnet`。这个选择独立于本次是否生成 ECS 二次查询。
-- `inspectTemplate` 会报告固定 ECS 网段的字段路径和行列。用户出站的域名解析设置也不能提供固定网段。移除二次查询后，其他保留规则若仍引用已移除的响应，Compiler 会在引用位置报告错误并阻止导出。标记和查询顺序参见[模板作者指南](docs/template-authoring.md#ecs-的两条标记怎样配合)。
+- `inspectTemplate` 会报告固定 ECS 网段的字段路径和行列。用户出站和新增 DNS 服务器也不能通过域名解析设置提供固定网段。移除二次查询后，其他保留规则若仍引用已移除的响应，Compiler 会在引用位置报告错误并阻止导出。标记和查询顺序参见[模板作者指南](docs/template-authoring.md#ecs-的两条标记怎样配合)。
 
 ## 从配置选择到完整配置
 

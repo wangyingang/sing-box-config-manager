@@ -1,7 +1,8 @@
 import ipaddr from 'ipaddr.js';
 import { compileSchema } from 'json-schema-library';
 import { findNodeAtLocation, getNodePath, getNodeValue, type Node } from 'jsonc-parser';
-import { object } from './json.js';
+import { object, objects } from './json.js';
+import { appendDnsServers, preserveImplicitDnsDefault, validateDnsDependencies } from './template-dns.js';
 import { isTargetPlatform, type TargetPlatform } from './target-platform.js';
 import { expandBusinessRules, type TemplateBusiness, type TemplateBusinessRuleSource } from './template-businesses.js';
 import { readTemplate } from './template-inspection.js';
@@ -24,6 +25,8 @@ export interface TemplateExpansionInput extends TemplateOutboundInputs {
   trustedEcsSubnet?: string | null;
   /** The caller's business order is shared by DNS and Route. */
   businesses?: readonly TemplateBusiness[];
+  /** Complete native DNS server definitions, in the caller's order. */
+  userDnsServers?: readonly Obj[];
 }
 
 export interface TemplateExpansionDiagnostic extends Diagnostic {
@@ -38,7 +41,11 @@ export type TemplateExportResult =
   | { ok: false; diagnostics: readonly TemplateExpansionDiagnostic[] };
 
 export interface TemplateExpansion {
-  preview: TemplateOutboundPreview & { dns: readonly TemplateRulePreview[]; route: readonly TemplateRulePreview[] };
+  preview: TemplateOutboundPreview & {
+    dns: readonly TemplateRulePreview[];
+    route: readonly TemplateRulePreview[];
+    dnsServers: readonly Obj[];
+  };
   diagnostics: readonly TemplateExpansionDiagnostic[];
   exportConfig(): TemplateExportResult;
 }
@@ -144,8 +151,8 @@ function locateSchemaError(
   if (source && source.kind === 'business') return { source };
   const templatePath = rulePath && source
     ? source.location.path + path.slice(rulePath[0].length) : path;
-  const outbound = /^\/outbounds\/\d+(?=\/|$)/.exec(templatePath);
-  if (outbound && !nodeAtPointer(root, outbound[0])) return {};
+  const resource = /^\/(?:outbounds|dns\/servers)\/\d+(?=\/|$)/.exec(templatePath);
+  if (resource && !nodeAtPointer(root, resource[0])) return {};
   return { node: nodeAtPointer(root, templatePath, true) };
 }
 
@@ -163,14 +170,14 @@ function nodeAtPointer(root: Node, path: string, nearest = false): Node | undefi
 
 /** Expand once for ordered rule preview and repeatable, validated JSON export. */
 export function expandTemplate({
-  template, platform, target, settings, trustedEcsSubnet, businesses = [], ...outboundInputs
+  template, platform, target, settings, trustedEcsSubnet, businesses = [], userDnsServers, ...outboundInputs
 }: TemplateExpansionInput): TemplateExpansion {
   const parsed = readTemplate(template);
   const diagnostics: TemplateExpansionDiagnostic[] = parsed.diagnostics;
   const error = (code: string, path: string, message: string) => diagnostics.push({ severity: 'error', code, path, message });
   const preview: Record<'dns' | 'route', TemplateRulePreview[]> = { dns: [], route: [] };
   if (!parsed.ok) return {
-    preview: { ...preview, outbounds: [], defaultOutbound: null, requiredOutbounds: [] },
+    preview: { ...preview, dnsServers: [], outbounds: [], defaultOutbound: null, requiredOutbounds: [] },
     diagnostics,
     exportConfig: () => ({ ok: false, diagnostics }),
   };
@@ -209,11 +216,15 @@ export function expandTemplate({
       removedEvaluate = nodeAtPointer(parsed.root, evaluatePath);
     }
   }
-  const { preview: outboundPreview, businessTargets } = expandOutbounds(config, parsed.value, { platform, inactiveRules }, outboundInputs, diagnostic => {
+  const report = (diagnostic: Diagnostic) => {
     const node = nodeAtPointer(parsed.root, diagnostic.path)
       ?? nodeAtPointer(parsed.root, diagnostic.path.slice(0, diagnostic.path.lastIndexOf('/')));
     diagnostics.push({ ...diagnostic, ...(node && node !== parsed.root && parsed.locate(diagnostic.path, node.offset)) });
-  });
+  };
+  const preserveLocalDns = appendDnsServers(config, userDnsServers, report);
+  const outbounds = expandOutbounds(config, parsed.value, { platform, inactiveRules }, outboundInputs, report);
+  if (preserveLocalDns) preserveImplicitDnsDefault(config, outbounds.resources);
+  const businessTargets = { dns: new Set(outbounds.resources.dnsServers.keys()), route: outbounds.businessOutboundTags };
 
   // Only check references that could lose their preceding evaluate due to ECS filtering.
   const removedTag = removedEvaluate && dnsRuleOption(removedEvaluate, 'tag')?.value;
@@ -271,6 +282,8 @@ export function expandTemplate({
     options.rules = output;
   }
 
+  validateDnsDependencies(config, outbounds, preview, report);
+
   if (line === parsed.value.versionLine) {
     try {
       if (typeof target.schema !== 'boolean' && !object(target.schema)) throw new TypeError();
@@ -295,7 +308,8 @@ export function expandTemplate({
   const allowed = !diagnostics.some(diagnostic => diagnostic.severity === 'error');
   const version = target.version;
   return {
-    preview: { ...preview, ...outboundPreview },
+    preview: { ...preview, ...outbounds.preview,
+      dnsServers: structuredClone(objects(object(config.dns) ? config.dns.servers : undefined)) },
     diagnostics,
     exportConfig: () => allowed ? { ok: true, value: { json: JSON.stringify(config), version }, diagnostics } : { ok: false, diagnostics },
   };
