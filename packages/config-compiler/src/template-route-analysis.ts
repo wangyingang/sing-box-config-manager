@@ -1,0 +1,144 @@
+import { object, strings } from './json.js';
+import type { TemplateBusinessRuleSource } from './template-businesses.js';
+import type { TemplateExpansionDiagnostic, TemplateRulePreview } from './template-expansion.js';
+import { anyRouteMatch, implies, knownOverlap, routeMatch, type RouteMatch } from './template-route-match.js';
+import type { Json } from './types.js';
+
+export interface TemplateRouteOutbound {
+  tag: string;
+  type: string | null;
+}
+
+export type TemplateRouteOutcome =
+  | { kind: 'route'; outbound: TemplateRouteOutbound }
+  | { kind: 'reject' }
+  | { kind: 'hijack-dns' }
+  | { kind: 'invalid-rule'; diagnostics: readonly TemplateExpansionDiagnostic[] }
+  | { kind: 'unsupported'; action: Json; message: string };
+
+export interface TemplateRouteStep {
+  rule: TemplateRulePreview;
+  /** Remote or local rule-set tags whose contents were not supplied. */
+  unavailableRuleSets: readonly string[];
+  /** Null when the match is ruled out by earlier rules on this path. */
+  onMatch: TemplateRouteOutcome | null;
+  /** Zero-based index in rules, or null when there is no miss branch. */
+  onMiss: number | 'fallback' | null;
+}
+
+export interface TemplateRouteCoverage {
+  kind: 'full' | 'partial';
+  business: TemplateBusinessRuleSource;
+  /** Zero-based indexes of preceding terminating rules in the analyzed order. */
+  by: readonly number[];
+  outbound: string | null;
+  /** False if fixed template rules cover the entire business. */
+  reorderingCanHelp: false | null;
+  message: string;
+}
+
+export type TemplateRouteAnalysis =
+  | { status: 'unavailable'; diagnostics: readonly TemplateExpansionDiagnostic[] }
+  | { status: 'analyzed'; rules: readonly TemplateRouteStep[]; coverage: readonly TemplateRouteCoverage[];
+      entry: number | 'fallback'; fallback: TemplateRouteOutbound | null };
+
+type Rule = { index: number; step: TemplateRouteStep; match: RouteMatch; outcome: TemplateRouteOutcome };
+
+function ruleErrors(rule: TemplateRulePreview, index: number, diagnostics: readonly TemplateExpansionDiagnostic[]) {
+  return diagnostics.filter(diagnostic => {
+    if (diagnostic.severity !== 'error') return false;
+    if (diagnostic.business && rule.source.kind !== 'business') return false;
+    const source = rule.source;
+    const path = diagnostic.code === 'SCHEMA_INVALID' ? `/route/rules/${index}`
+      : source.kind === 'business' ? source.path : source.location.path;
+    return diagnostic.path === path || diagnostic.path.startsWith(`${path}/`);
+  });
+}
+
+function unavailableSets(rule: TemplateRulePreview, unavailable: ReadonlySet<string>): string[] {
+  const result = new Set<string>();
+  function visit(conditions: TemplateRulePreview['conditions']) {
+    for (const tag of strings(conditions.rule_set)) if (unavailable.has(tag)) result.add(tag);
+    if (conditions.type === 'logical' && Array.isArray(conditions.rules)) {
+      for (const child of conditions.rules) if (object(child)) visit(child);
+    }
+  }
+  visit(rule.conditions);
+  return [...result];
+}
+
+function describeCoverage(rule: Rule, predecessors: readonly Rule[]): TemplateRouteCoverage | undefined {
+  const { source } = rule.step.rule;
+  if (source.kind !== 'business' || rule.match === false || rule.outcome.kind === 'invalid-rule') return;
+  const templateOnly = predecessors.filter(previous => previous.step.rule.source.kind === 'template');
+  const fullyCovered = (candidates: readonly Rule[]) => implies(rule.match, anyRouteMatch(candidates.map(previous => previous.match)));
+  const fixed = fullyCovered(templateOnly);
+  const full = fixed || fullyCovered(predecessors);
+  const by: number[] = [];
+  const attributed: RouteMatch[] = [];
+  for (const previous of fixed ? templateOnly : predecessors) {
+    const overlap = knownOverlap(rule.match, previous.match);
+    if (!implies(overlap, anyRouteMatch(attributed))) {
+      by.push(previous.index);
+      attributed.push(overlap);
+    }
+  }
+  if (!by.length) return;
+  const kind = full ? 'full' : 'partial';
+  const outbound = rule.outcome.kind === 'route' ? rule.outcome.outbound.tag : null;
+  const affected = `业务 ${JSON.stringify(source.id)}`;
+  const result = full ? `${affected}的匹配条件已被前序规则完全覆盖${outbound ? `，无法由该业务选中 ${JSON.stringify(outbound)}` : ''}`
+    : `${affected}只有部分匹配条件可证明被前序规则覆盖，其他条件仍可能到达该业务`;
+  return { kind, business: source, by, outbound,
+    reorderingCanHelp: fixed ? false : null, message: result + (fixed ? '。调整用户业务顺序无效' : '') };
+}
+
+export function analyzeTemplateRoute(
+  preview: readonly TemplateRulePreview[], diagnostics: readonly TemplateExpansionDiagnostic[],
+  outboundTypes: ReadonlyMap<string, string>, defaultOutbound: string | null, unavailable: ReadonlySet<string>,
+): TemplateRouteAnalysis {
+  const outbound = (tag: string): TemplateRouteOutbound => ({ tag, type: outboundTypes.get(tag) ?? null });
+  const rules: Rule[] = preview.map((rule, index) => {
+    const errors = ruleErrors(rule, index, diagnostics);
+    const action = rule.action.action ?? null;
+    let outcome: TemplateRouteOutcome;
+    if (errors.length) outcome = { kind: 'invalid-rule', diagnostics: errors };
+    else if (action === 'route' && typeof rule.action.outbound === 'string') {
+      outcome = { kind: 'route', outbound: outbound(rule.action.outbound) };
+    } else if (action === 'reject' || action === 'hijack-dns') outcome = { kind: action };
+    else outcome = { kind: 'unsupported', action, message: `命中后从该规则的 ${JSON.stringify(action)} 动作起无法继续推演` };
+    const match = errors.length && !Object.keys(rule.conditions).length
+      ? { kind: 'atom', key: `invalid-rule:${index}` } as const : routeMatch(rule.conditions);
+    return { index, step: { rule, unavailableRuleSets: unavailableSets(rule, unavailable), onMatch: outcome, onMiss: null }, match, outcome };
+  });
+
+  const coverage: TemplateRouteCoverage[] = [];
+  const terminals: Rule[] = [];
+  let missed: RouteMatch[] = [];
+  let previous: TemplateRouteStep | undefined;
+  let entry: number | 'fallback' = 'fallback';
+  for (const rule of rules) {
+    const { index, step, match, outcome } = rule;
+    const finding = describeCoverage(rule, terminals);
+    if (finding) coverage.push(finding);
+    if (implies(match, anyRouteMatch(missed))) {
+      step.onMatch = null;
+      continue;
+    }
+    if (entry === 'fallback') entry = index;
+    if (previous) previous.onMiss = index;
+    if (outcome.kind === 'unsupported' || outcome.kind === 'invalid-rule') {
+      // A hit can invalidate earlier match facts. Coverage beyond that point is local to the subsequent rules.
+      terminals.length = 0;
+      if (match === true) missed = [];
+      else missed.push(match);
+    } else {
+      terminals.push(rule);
+      missed.push(match);
+    }
+    previous = match === true ? undefined : step;
+  }
+  if (previous) previous.onMiss = 'fallback';
+  return { status: 'analyzed', rules: rules.map(rule => rule.step), coverage, entry,
+    fallback: defaultOutbound === null ? null : outbound(defaultOutbound) };
+}

@@ -63,6 +63,17 @@ const result = expansion.exportConfig();
 - `settings.logLevel` 有值时只覆盖 `log.level`。省略该值时跟随模板默认值。配置中的设备证书路径保留原样。
 - 校验错误阻止导出。Schema 诊断的 `path` 指向候选 JSON，存在原文对应位置时同时提供行列。
 
+### 检查 Route 分流
+
+调用 `expansion.analyzeRoute()` 检查同一次展开的 Route 顺序。报告可用时，`entry` 指向首条可分析规则，规则索引从 0 开始。每项 `rules` 保留预览中的条件、动作和来源。`onMatch` 说明命中时的动作或错误，`onMiss` 指向下一条可能命中的规则或 `fallback`。`onMatch` 为 `null` 表示依据当前可比较的条件，前序规则已经排除了该命中。`fallback` 给出显式或隐式的默认出站，无法从展开结果定位时为 `null`。
+
+- 出站分支提供本地 tag 和类型。`selector` 和 `urltest` 的实际成员由客户端决定。`hijack-dns` 把该分支交给 DNS 接管，`reject` 拒绝连接。
+- `unavailableRuleSets` 列出该规则使用的远程和本地集合中缺少内容的 tag。报告根据提供的规则条件和集合引用比较匹配关系，实际集合成员仍待客户端运行时判断。
+- 命中错误规则时返回原位置及诊断。命中 `unsupported` 动作时，该分支在此停止，其余分支按未命中继续。若该动作可改变后续匹配所用的信息，后续规则和覆盖结论只描述流量继续按顺序检查时的结果。
+- `coverage` 指出可证明的完全或部分覆盖。`by` 指向前序规则，`business` 标识受影响的业务，`outbound` 给出业务选择的出站。对于完全被固定模板规则覆盖的业务，`reorderingCanHelp` 为 `false`。其余情况由调用方根据报告判断。
+
+推演使用内存数据。覆盖、直连、未使用的出站及推演能力有限都允许导出，导出资格由展开时的业务和目标 Schema 校验决定。
+
 ### 加入出站和填写必选出口
 
 对 [macOS 独立版的示例模板](docs/template-authoring.md#一份模板从原文到结果)，可以传入以下出站输入：

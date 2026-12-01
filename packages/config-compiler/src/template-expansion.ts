@@ -1,7 +1,7 @@
 import ipaddr from 'ipaddr.js';
 import { compileSchema } from 'json-schema-library';
 import { findNodeAtLocation, getNodePath, getNodeValue, type Node } from 'jsonc-parser';
-import { object, objects } from './json.js';
+import { object, objects, strings } from './json.js';
 import { appendDnsServers, preserveImplicitDnsDefault, validateDnsDependencies } from './template-dns.js';
 import { isTargetPlatform, type TargetPlatform } from './target-platform.js';
 import { expandBusinessRules, type TemplateBusiness, type TemplateBusinessRuleSource } from './template-businesses.js';
@@ -9,6 +9,7 @@ import { isInlineRuleSetType, prepareInlineRuleSets, type TemplateInlineRuleSetI
 import { readTemplate } from './template-inspection.js';
 import { expandOutbounds, type TemplateOutboundInputs, type TemplateOutboundPreview } from './template-outbounds.js';
 import { pointer, type TemplateLocation } from './template-jsonc.js';
+import { analyzeTemplateRoute, type TemplateRouteAnalysis } from './template-route-analysis.js';
 import { resolveTemplateRuleSets, ruleSetSourcePath, type RuleSetOrigins, type TemplatePublicRuleSet } from './template-rule-sets.js';
 import type { Diagnostic, Json, Obj } from './types.js';
 
@@ -52,6 +53,7 @@ export interface TemplateExpansion {
     inlineRuleSets: readonly Obj[];
   };
   diagnostics: readonly TemplateExpansionDiagnostic[];
+  analyzeRoute(): TemplateRouteAnalysis;
   exportConfig(): TemplateExportResult;
 }
 
@@ -197,6 +199,7 @@ export function expandTemplate({
   if (!parsed.ok) return {
     preview: { ...preview, dnsServers: [], inlineRuleSets: [], outbounds: [], defaultOutbound: null, requiredOutbounds: [] },
     diagnostics,
+    analyzeRoute: () => ({ status: 'unavailable', diagnostics: structuredClone(diagnostics) }),
     exportConfig: () => ({ ok: false, diagnostics }),
   };
 
@@ -330,12 +333,24 @@ export function expandTemplate({
 
   const allowed = !diagnostics.some(diagnostic => diagnostic.severity === 'error');
   const version = target.version;
+  const routeRules = structuredClone(preview.route);
+  const routeDiagnostics = structuredClone(diagnostics);
+  const outboundTypes = new Map<string, string>();
+  for (const [tag, { definition }] of outbounds.resources.outbounds) {
+    if (typeof definition.type === 'string') outboundTypes.set(tag, definition.type);
+  }
+  const unavailableRuleSets = new Set(objects(object(config.route) ? config.route.rule_set : undefined)
+    .filter(ruleSet => ruleSet.type !== 'inline' && ruleSet.type !== undefined)
+    .flatMap(ruleSet => strings(ruleSet.tag)));
+  const { defaultOutbound } = outbounds.preview;
   return {
     preview: { ...preview, ...outbounds.preview,
       inlineRuleSets: structuredClone(objects(object(config.route) ? config.route.rule_set : undefined)
         .filter(definition => isInlineRuleSetType(definition.type))),
       dnsServers: structuredClone(objects(object(config.dns) ? config.dns.servers : undefined)) },
     diagnostics,
+    analyzeRoute: () => analyzeTemplateRoute(structuredClone(routeRules), structuredClone(routeDiagnostics),
+      outboundTypes, defaultOutbound, unavailableRuleSets),
     exportConfig: () => allowed ? { ok: true, value: { json: JSON.stringify(config), version }, diagnostics } : { ok: false, diagnostics },
   };
 }

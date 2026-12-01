@@ -1,0 +1,154 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { expandTemplate, type TemplateExpansionInput, type TemplateBusiness } from '../src/index.js';
+import schema from '../schemas/sing-box-1.14.4.json' with { type: 'json' };
+
+const voice = { id: 'voice', tag: 'chatgpt-voice', url: 'https://rules.example/chatgpt-voice.srs', usage: 'ip' } as const;
+const voiceBusiness = {
+  id: '语音走 JMS', route: { publicRuleSets: [voice.id], action: { type: 'route', outbound: 'jms-s1' } },
+} satisfies TemplateBusiness;
+
+const template = `// @sing-box-version 1.14
+{
+  "outbounds": [{ "type": "direct", "tag": "direct" }, { "type": "selector", "tag": "ai", "outbounds": ["jms-s1"] }],
+  "http_clients": [{ "tag": "download" }],
+  "route": {
+    "rules": [
+      { "network": "udp", "port": 443, "action": "reject" },
+      { "rule_set": ["openai", "chatgpt-voice"], "action": "route", "outbound": "ai" },
+      // @user-route-rules
+    ],
+    "rule_set": [
+      { "type": "remote", "tag": "openai", "format": "binary", "url": "https://rules.example/openai.srs", "http_client": "download" },
+      { "type": "remote", "tag": "chatgpt-voice", "format": "binary", "url": "${voice.url}", "http_client": "download" }
+    ]
+  }
+}`;
+
+const baseInput = {
+  template, platform: 'macos-standalone', target: { version: '1.14.4', schema },
+  publicRuleSets: [voice], userOutbounds: [{ type: 'shadowsocks', tag: 'jms-s1', server: '192.0.2.1', server_port: 443,
+    method: 'aes-128-gcm', password: 'fixture-only' }],
+} satisfies TemplateExpansionInput;
+
+function analyze(input: TemplateExpansionInput) {
+  const expansion = expandTemplate(input);
+  const report = expansion.analyzeRoute();
+  assert.equal(report.status, 'analyzed');
+  return { expansion, report };
+}
+
+test('scene 6: safety may reject voice traffic before the AI rule that fully covers the user business', () => {
+  const other = {
+    id: 'other', route: { domains: [{ value: 'other.example' }], action: { type: 'route', outbound: 'direct' } },
+  } satisfies TemplateBusiness;
+  for (const businesses of [[voiceBusiness, other], [other, voiceBusiness]]) {
+    const { expansion, report } = analyze({ ...baseInput, businesses });
+    const businessIndex = businesses.indexOf(voiceBusiness) + 2;
+    const expectedSource = expansion.preview.route[businessIndex].source;
+    const coverage = report.coverage.find(item => item.business.id === voiceBusiness.id);
+    assert.ok(coverage);
+    assert.deepEqual(coverage.business, expectedSource);
+    assert.equal(coverage.kind, 'full');
+    assert.deepEqual(coverage.by, [1]);
+    assert.equal(coverage.outbound, 'jms-s1');
+    assert.equal(coverage.reorderingCanHelp, false);
+    assert.match(coverage.message, /无法由该业务选中.*jms-s1/);
+    assert.deepEqual(report.rules[1].rule.source, expansion.preview.route[1].source);
+    assert.deepEqual(report.rules[0].onMatch, { kind: 'reject' });
+    assert.equal(report.rules[0].onMiss, 1);
+    assert.deepEqual(report.rules[1].onMatch, { kind: 'route', outbound: { tag: 'ai', type: 'selector' } });
+    assert.deepEqual(report.rules[1].unavailableRuleSets, ['openai', 'chatgpt-voice']);
+    assert.notEqual(report.rules[1].onMiss, businessIndex);
+    assert.equal(report.rules[businessIndex].onMatch, null);
+    assert.ok(expansion.exportConfig().ok, JSON.stringify(expansion.diagnostics));
+  }
+});
+
+test('covers only the voice alternative and follows the unknown set miss to remaining conditions', () => {
+  const business = { ...voiceBusiness, route: { ...voiceBusiness.route, domains: [{ value: 'call.example' }] } };
+  const { expansion, report } = analyze({ ...baseInput, businesses: [business] });
+  assert.deepEqual(report.coverage.map(({ kind, by, outbound, reorderingCanHelp }) =>
+    ({ kind, by, outbound, reorderingCanHelp })), [{ kind: 'partial', by: [1], outbound: 'jms-s1', reorderingCanHelp: null }]);
+  assert.deepEqual(report.rules[1].unavailableRuleSets, ['openai', 'chatgpt-voice']);
+  assert.equal(report.rules[1].onMiss, 2);
+  assert.deepEqual(report.rules[2].onMatch, { kind: 'route', outbound: { tag: 'jms-s1', type: 'shadowsocks' } });
+  assert.equal(report.rules[2].onMiss, 'fallback');
+  assert.deepEqual(report.fallback, { tag: 'direct', type: 'direct' });
+  assert.ok(expansion.exportConfig().ok, JSON.stringify(expansion.diagnostics));
+});
+
+test('DNS hijack ends its branch, an unsupported action stops its match, and misses can reach a urltest group', () => {
+  const custom = `// @sing-box-version 1.14
+  {
+    "outbounds": [{ "type": "direct", "tag": "direct" }, { "type": "urltest", "tag": "auto", "outbounds": ["jms-s1"] }],
+    "route": { "rules": [
+      { "port": 53, "action": "hijack-dns" },
+      { "port": 1234, "action": "route-options", "override_port": 8080 },
+      { "domain": "example.org", "action": "route", "outbound": "auto" }
+    ] }
+  }`;
+  const { expansion, report } = analyze({ ...baseInput, template: custom });
+  assert.equal(report.entry, 0);
+  assert.deepEqual(report.rules[0].onMatch, { kind: 'hijack-dns' });
+  assert.equal(report.rules[0].onMiss, 1);
+  assert.equal(report.rules[1].onMatch?.kind, 'unsupported');
+  assert.equal(report.rules[1].onMatch.action, 'route-options');
+  assert.match(report.rules[1].onMatch.message, /从该规则.*route-options.*起无法继续推演/);
+  assert.equal(report.rules[1].onMiss, 2);
+  assert.deepEqual(report.rules[2].onMatch, { kind: 'route', outbound: { tag: 'auto', type: 'urltest' } });
+  assert.ok(expansion.exportConfig().ok, JSON.stringify(expansion.diagnostics));
+});
+
+test('explains a matched invalid business in its original position and continues separately on a miss', () => {
+  const custom = `// @sing-box-version 1.14
+  { "outbounds": [{ "type": "direct", "tag": "direct" }], "route": { "rules": [
+    { "port": 53, "action": "hijack-dns" },
+    // @user-route-rules
+    { "domain": "later.example", "action": "route", "outbound": "direct" }
+  ] } }`;
+  const { expansion, report } = analyze({ ...baseInput, template: custom, businesses: [{
+    id: 'broken', route: { domains: [{ value: 'broken.example', match: 'domain' }], action: { type: 'route', outbound: 'missing' } },
+  }] });
+  assert.equal(report.rules[0].onMiss, 1);
+  const { rule, onMatch, onMiss } = report.rules[1];
+  assert.equal(rule.source.kind, 'business');
+  assert.equal(rule.source.id, 'broken');
+  assert.equal(onMatch?.kind, 'invalid-rule');
+  assert.ok(onMatch.diagnostics.some(d => d.code === 'BUSINESS_OUTBOUND_INVALID'
+    && d.path === '/businesses/0/route/action/outbound' && d.line === 4));
+  assert.equal(onMiss, 2);
+  assert.deepEqual(report.rules[2].onMatch, { kind: 'route', outbound: { tag: 'direct', type: 'direct' } });
+  assert.equal(expansion.exportConfig().ok, false);
+});
+
+test('an earlier unsupported action cannot carry match facts into a later coverage proof', () => {
+  const custom = `// @sing-box-version 1.14
+  { "outbounds": [{ "type": "direct", "tag": "direct" }], "route": { "rules": [
+    { "port": 443, "action": "reject" },
+    { "action": "sniff" },
+    { "domain": "voice.example", "action": "route", "outbound": "direct" },
+    { "domain": ["voice.example", "other.example"], "action": "reject" },
+    // @user-route-rules
+  ] } }`;
+  const { expansion, report } = analyze({ ...baseInput, template: custom, businesses: [{
+    id: 'direct-voice', route: { domains: [{ value: 'voice.example', match: 'domain' }],
+      action: { type: 'route', outbound: 'direct' } },
+  }] });
+  assert.deepEqual(report.rules[0].onMatch, { kind: 'reject' });
+  assert.equal(report.rules[0].onMiss, 1);
+  assert.equal(report.rules[1].onMatch?.kind, 'unsupported');
+  assert.equal(report.rules[1].onMiss, null);
+  assert.deepEqual(report.coverage.map(({ kind, by }) => ({ kind, by })), [{ kind: 'full', by: [2] }]);
+  assert.deepEqual(report.rules[2].onMatch, { kind: 'route', outbound: { tag: 'direct', type: 'direct' } });
+  assert.ok(expansion.exportConfig().ok, JSON.stringify(expansion.diagnostics));
+});
+
+test('a rejected business condition does not become a catch-all when no matcher can be expanded', () => {
+  const { expansion, report } = analyze({ ...baseInput, businesses: [{
+    ...voiceBusiness, route: { ...voiceBusiness.route, publicRuleSets: ['missing-catalog-id'] },
+  }] });
+  assert.equal(report.rules[2].onMatch?.kind, 'invalid-rule');
+  assert.equal(report.rules[2].onMiss, 'fallback');
+  assert.equal(expansion.exportConfig().ok, false);
+});
