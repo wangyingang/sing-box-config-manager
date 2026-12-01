@@ -56,8 +56,8 @@ test('fills only the marked rules and restores referenced placeholders when valu
     ] },
     { type: 'inline', tag: ['private-destinations'], rules: [{ ip_cidr: ['198.51.100.7', '2001:db8::/48'] }] },
   ];
-  assert.deepEqual(filled.preview.inlineRuleSets.slice(0, 2), expected);
-  assert.deepEqual(JSON.parse(result.value.json).route.rule_set.slice(0, 2), expected);
+  assert.deepEqual(filled.preview.inlineRuleSets, expected);
+  assert.deepEqual(JSON.parse(result.value.json).route.rule_set, expected);
 
   const cleared = expandTemplate({ ...input, inlineRuleSetValues: {
     'team-sites': { domains: [] }, 'private-destinations': { destinationIPs: [] },
@@ -98,7 +98,7 @@ test('shares a named set across businesses and keeps a DNS request that uses an 
   assert.deepEqual(changed.preview.dns.map(row => row.source.kind === 'business' ? row.source.id : row.conditions), [
     { rule_set: 'team-sites' }, 'work', 'other', { domain: 'after.example' },
   ]);
-  const invalid = changed.diagnostics.filter(diagnostic => diagnostic.code === 'BUSINESS_DNS_RULE_SET_NOT_DOMAIN');
+  const invalid = changed.diagnostics.filter(diagnostic => diagnostic.code === 'RULE_SET_USAGE_MISMATCH');
   assert.deepEqual(invalid.map(diagnostic => [diagnostic.business?.id, diagnostic.path]), [
     ['work', '/businesses/0/dns/ruleSets/1'], ['other', '/businesses/1/dns/ruleSets/0'],
   ]);
@@ -113,14 +113,14 @@ test('shares a named set across businesses and keeps a DNS request that uses an 
   const { dns, route } = JSON.parse(result.value.json);
   assert.deepEqual(dns.rules.slice(1, 3), [
     { type: 'logical', mode: 'or', rules: [
-      { domain_suffix: ['one.example'] }, { rule_set: ['closed-sites', 'user-sites'] },
+      { rule_set: ['closed-sites', 'user-sites'] }, { domain_suffix: ['one.example'] },
     ], action: 'reject' },
     { rule_set: ['user-sites'], action: 'reject' },
   ]);
   assert.deepEqual(route.rules.slice(1, 4), [
     { rule_set: ['user-sites'], action: 'reject' },
     { type: 'logical', mode: 'or', rules: [
-      { ip_cidr: ['198.51.100.1'] }, { rule_set: ['closed-sites', 'user-sites'] },
+      { rule_set: ['closed-sites', 'user-sites'] }, { ip_cidr: ['198.51.100.1'] },
     ], action: 'reject' },
     { rule_set: ['private-destinations', 'user-sites'], action: 'reject' },
   ]);
@@ -182,7 +182,7 @@ test('blocks collisions between retained rule set tags and other config resource
     businesses: [{ id: 'custom', route: { ruleSets: ['custom'], action: { type: 'reject' } } }],
   });
   const conflicts = draft.diagnostics.filter(diagnostic => diagnostic.code === 'TAG_DUPLICATE');
-  assert.deepEqual(conflicts.map(diagnostic => diagnostic.path), ['/route/rule_set/0/tag', '/route/rule_set/3/tag']);
+  assert.deepEqual(conflicts.map(diagnostic => diagnostic.path), ['/route/rule_set/0/tag', '/userInlineRuleSets/0/tag']);
   assert.match(conflicts[0].message, /team-sites.*\/outbounds\/0\/tag/);
   assert.match(conflicts[1].message, /custom.*\/dns\/servers\/1\/tag/);
   assert.equal(draft.exportConfig().ok, false);
@@ -253,7 +253,7 @@ test('checks platform restrictions on template sets referenced by a business', (
   const businesses = [{ id: 'android-app', route: { ruleSets: ['closed-sites'], action: { type: 'reject' } } }] as const;
   const draft = expandTemplate({ ...input, template: platformTemplate, businesses, platform: 'windows' });
   assert.deepEqual(draft.diagnostics.map(diagnostic => [diagnostic.code, diagnostic.path, diagnostic.business?.id]), [
-    ['BUSINESS_RULE_SET_PLATFORM_UNSUPPORTED', '/businesses/0/route/ruleSets/0', 'android-app'],
+    ['RULE_SET_PLATFORM_UNSUPPORTED', '/businesses/0/route/ruleSets/0', 'android-app'],
   ]);
   assert.match(draft.diagnostics[0].message, /closed-sites.*windows/);
   assert.deepEqual(draft.preview.route[1].conditions, { rule_set: ['closed-sites'] });
@@ -262,4 +262,50 @@ test('checks platform restrictions on template sets referenced by a business', (
   const repaired = expandTemplate({ ...input, template: platformTemplate, businesses, platform: 'android' }).exportConfig();
   assert.ok(repaired.ok, JSON.stringify(repaired.diagnostics));
   assert.deepEqual(JSON.parse(repaired.value.json).route.rules[1], { rule_set: ['closed-sites'], action: 'reject' });
+});
+
+test('combines inline and public sets in one business and prunes unused declarations', () => {
+  const expansion = expandTemplate({
+    ...input,
+    userInlineRuleSets: [
+      { tag: 'work-domains', rules: [{ domain_suffix: 'work.example' }] },
+      { tag: 'unused-inline', rules: [{ domain_suffix: 'unused.example' }] },
+    ],
+    publicRuleSets: [
+      { id: 'work-catalog', tag: 'public-work', url: 'https://rules.example/work.srs', usage: 'domain' },
+      { id: 'unused-catalog', tag: 'unused-public', url: 'https://rules.example/unused.srs', usage: 'domain' },
+    ],
+    businesses: [{
+      id: 'work',
+      dns: {
+        ruleSets: ['work-domains'], publicRuleSets: ['work-catalog'], domains: [{ value: 'extra.example' }],
+        action: { type: 'reject' },
+      },
+      route: { ruleSets: ['work-domains'], publicRuleSets: ['work-catalog'], action: { type: 'reject' } },
+    }],
+  });
+  const result = expansion.exportConfig();
+  assert.ok(result.ok, JSON.stringify(result.diagnostics));
+  const { dns, route } = JSON.parse(result.value.json);
+  const references = { rule_set: ['work-domains', 'public-work'] };
+  const dnsConditions = { type: 'logical', mode: 'or', rules: [references, { domain_suffix: ['extra.example'] }] };
+  assert.deepEqual(expansion.preview.dns[1].conditions, dnsConditions);
+  assert.deepEqual(dns.rules[1], { ...dnsConditions, action: 'reject' });
+  assert.deepEqual(route.rules[1], { ...references, action: 'reject' });
+  assert.deepEqual(expansion.preview.inlineRuleSets.map(set => set.tag), ['team-sites', ['private-destinations'], 'work-domains']);
+  assert.deepEqual(route.rule_set.map((set: Obj) => set.tag), ['team-sites', ['private-destinations'], 'work-domains', 'public-work']);
+});
+
+test('a fixed rule still requires its own template declaration when a user supplies the same tag', () => {
+  const expansion = expandTemplate({
+    ...input,
+    template: template.replace('"rule_set": "private-destinations"', '"rule_set": "user-only"'),
+    userInlineRuleSets: [{ tag: 'user-only', rules: [{ domain: 'user.example' }] }],
+    businesses: [{ id: 'work', route: { ruleSets: ['user-only'], action: { type: 'reject' } } }],
+  });
+  assert.deepEqual(expansion.diagnostics.map(diagnostic => [diagnostic.code, diagnostic.path]), [
+    ['TEMPLATE_RULE_SET_MISSING', '/route/rules/0/rule_set'],
+  ]);
+  assert.deepEqual(expansion.preview.route[1].conditions, { rule_set: ['user-only'] });
+  assert.equal(expansion.exportConfig().ok, false);
 });

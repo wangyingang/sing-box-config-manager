@@ -141,7 +141,32 @@ const expansion = expandTemplate({
 - 业务的 `dns.ruleSets` 和 `route.ruleSets` 都按 tag 引用内联集合，包含模板的固定集合和用户自建集合。集合、自填域名及 Route 目标 IP 任一匹配即可应用业务动作。请求 DNS 只能引用纯域名集合。集合加入 IP 后，DNS 业务在原插入位置仍可预览，诊断列出业务和集合。
 - 用户自建集合的原生正则及 IP 匹配项会在导出前校验。无效值的诊断指向 `userInlineRuleSets` 中的对应字段，包括逻辑子规则内的值。
 - 业务引用带 `@platforms` 声明的模板集合时，目标平台必须在声明范围内。跨平台打开草稿时，预览仍显示这项业务，诊断指出集合与目标平台。
-- `preview.inlineRuleSets` 提供展开后的内联集合定义。多个业务仍引用同一 tag，修改定义一次即可更新所有引用。上面的动作要求模板已有 `dns-local` DNS 服务器及 `direct` 直连出站。
+- `preview.inlineRuleSets` 提供展开后仍被引用的内联集合定义。多个业务仍引用同一 tag，修改定义一次即可更新所有引用。上面的动作要求模板已有 `dns-local` DNS 服务器及 `direct` 直连出站。
+
+### 选择公共规则集
+
+调用方在 `expandTemplate.publicRuleSets` 传入目录。每项提供唯一 `id`、候选本地 `tag`、稳定 SRS `url` 和 `usage`（`domain`、`ip` 或 `mixed`）。可用 `platforms` 限定适用平台。同一地址的目录条目应提供一致的匹配用途。业务用 `dns.publicRuleSets` 或 `route.publicRuleSets` 选择目录 ID：
+
+```ts
+import type { TemplateBusiness, TemplatePublicRuleSet } from '@sing-box-config-manager/config-compiler';
+
+const publicRuleSets: TemplatePublicRuleSet[] = [{
+  id: 'catalog-github',
+  tag: 'github',
+  url: 'https://rules.example/stable/github.srs',
+  usage: 'domain',
+}];
+
+const businesses: TemplateBusiness[] = [{
+  id: 'github',
+  dns: { publicRuleSets: ['catalog-github'], action: { type: 'route', server: 'dns-proxy' } },
+  route: { publicRuleSets: ['catalog-github'], action: { type: 'route', outbound: 'jms-s1' } },
+}];
+```
+
+- 模板固定规则按本地 tag 引用 `route.rule_set` 中显式声明的集合。对于从目录选用的同一稳定 SRS 地址，Compiler 复用模板本地 tag 和已有下载设置。模板没有声明时，按首个生效选择的 tag 生成一份远程声明，并沿用模板的 `route.default_http_client`。
+- DNS 请求分流可以组合多个纯域名规则集和自填域名，任一项命中即可采用该业务的 DNS 动作。Route 支持 IP 集和混合集。模板 DNS 规则含 `match_response` 时，也可使用 IP 集匹配响应地址。
+- Compiler 根据生效规则和 TUN 的 `route_address_set`、`route_exclude_address_set` 引用决定保留的声明。不同声明占用同一 tag 且都被引用时，诊断列出保留两份声明的规则或业务，并阻止导出。
 
 ### 按本次请求生成 ECS 二次查询
 

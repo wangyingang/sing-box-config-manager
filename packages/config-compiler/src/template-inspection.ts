@@ -1,4 +1,7 @@
 import { findNodeAtLocation, findNodeAtOffset, getNodePath, getNodeValue, type JSONPath, type Node } from 'jsonc-parser';
+import { inlineRuleSetTag, isInlineRuleSetType } from './template-inline-rule-sets.js';
+import { missingTemplateRuleSets } from './template-rule-sets.js';
+import type { Obj } from './types.js';
 import { isTargetPlatform, type TargetPlatform } from './target-platform.js';
 import { parseTemplateJsonc, pointer, type TemplateDiagnostic, type TemplateDirective, type TemplateLocation } from './template-jsonc.js';
 
@@ -75,15 +78,6 @@ function groupType(node: Node): TemplateProxyGroup['type'] | undefined {
   return type === 'selector' || type === 'urltest' ? type : undefined;
 }
 
-export function isInlineRuleSetType(type: unknown): boolean {
-  return type === undefined || type === '' || type === 'inline';
-}
-
-export function inlineRuleSetTag(value: unknown): string | undefined {
-  const tag = Array.isArray(value) && value.length === 1 ? value[0] : value;
-  if (typeof tag === 'string' && tag.trim()) return tag;
-}
-
 function insertionArray(target: Node | undefined, offset: number): Node | undefined {
   // A comma or closing bracket belongs to the array rather than an item.
   if (target?.type === 'array' && offset > target.offset) return target;
@@ -152,6 +146,15 @@ export function isOutboundReferenceField(
 export function inspectTemplate(source: string): TemplateInspectionResult {
   const result = readTemplate(source);
   if (!result.ok) return result;
+  const missing = missingTemplateRuleSets(getNodeValue(result.root) as Obj);
+  if (missing.length) {
+    const diagnostics = missing.map(diagnostic => {
+      const path = diagnostic.path.slice(1).split('/').map(part => /^\d+$/.test(part) ? Number(part) : part);
+      const node = findNodeAtLocation(result.root, path);
+      return { ...diagnostic, ...result.locate(diagnostic.path, node?.offset ?? result.root.offset) };
+    });
+    return { ok: false, diagnostics };
+  }
   return { ok: true, value: result.value, diagnostics: result.diagnostics };
 }
 

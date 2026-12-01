@@ -1,6 +1,5 @@
 import { object, strings } from './json.js';
-import type { TargetPlatform } from './target-platform.js';
-import { inlineRuleSetTag, isInlineRuleSetType, type TemplateInlineRuleSetSlot } from './template-inspection.js';
+import type { TemplateInlineRuleSetSlot } from './template-inspection.js';
 import { pointer } from './template-jsonc.js';
 import { isIPMatchValue, isRuleRegex, matchValueConditions, type TemplateBusinessDomain } from './template-match-values.js';
 import type { Diagnostic, Json, Obj } from './types.js';
@@ -17,10 +16,16 @@ export interface TemplateInlineRuleSetInputs {
   userInlineRuleSets?: readonly Obj[];
 }
 
-export interface TemplateInlineRuleSetMatch {
-  domainOnly: boolean;
-  unsupportedPlatform?: TargetPlatform;
+export function isInlineRuleSetType(type: unknown): boolean {
+  return type === undefined || type === '' || type === 'inline';
 }
+
+export function inlineRuleSetTag(value: unknown): string | undefined {
+  const tag = Array.isArray(value) && value.length === 1 ? value[0] : value;
+  if (typeof tag === 'string' && tag.trim()) return tag;
+}
+
+export type UserInlineRuleSet = { definition: Obj; userInlineIndex: number };
 
 type Report = (diagnostic: Diagnostic) => void;
 type Path = (string | number)[];
@@ -54,15 +59,8 @@ function fillInlineRuleSets(
   }
 }
 
-function appendInlineRuleSets(config: Obj, definitions: readonly Obj[], report: Report) {
-  if (!definitions.length) return;
-  const route = config.route === undefined ? {} : config.route;
-  if (!object(route) || (route.rule_set !== undefined && !Array.isArray(route.rule_set))) {
-    report({ severity: 'error', code: 'TEMPLATE_RULE_SETS_INVALID', path: '/route/rule_set',
-      message: '追加内联规则集需要有效的 route 对象和 rule_set 数组' });
-    return;
-  }
-  const additions: Obj[] = [];
+function validatedUserInlineRuleSets(definitions: readonly Obj[], report: Report): UserInlineRuleSet[] {
+  const additions: UserInlineRuleSet[] = [];
   for (const [index, definition] of definitions.entries()) {
     const path = ['userInlineRuleSets', index];
     if (!object(definition) || !isInlineRuleSetType(definition.type) || !Array.isArray(definition.rules)) {
@@ -76,12 +74,9 @@ function appendInlineRuleSets(config: Obj, definitions: readonly Obj[], report: 
       continue;
     }
     validateNativeMatchers(definition.rules, [...path, 'rules'], report);
-    additions.push(definition);
+    additions.push({ definition: structuredClone(definition), userInlineIndex: index });
   }
-  if (additions.length) {
-    route.rule_set = [...(route.rule_set ?? []), ...structuredClone(additions)];
-    config.route = route;
-  }
+  return additions;
 }
 
 const nativeMatcherChecks = [
@@ -133,23 +128,14 @@ function isDomainOnly(rule: Json): boolean {
     && [...domainMatchers].some(key => strings(rule[key]).some(value => value.trim()));
 }
 
-export function expandInlineRuleSets(
+export function isDomainOnlyInlineRuleSet(rules: Json | undefined): boolean {
+  return Array.isArray(rules) && rules.length > 0 && rules.every(isDomainOnly);
+}
+
+export function prepareInlineRuleSets(
   config: Obj, slots: ReadonlyMap<string, TemplateInlineRuleSetSlot>,
-  { platform, inactiveRules }: { platform: TargetPlatform; inactiveRules: ReadonlySet<string> },
   { inlineRuleSetValues = {}, userInlineRuleSets = [] }: TemplateInlineRuleSetInputs, report: Report,
-) {
+): UserInlineRuleSet[] {
   fillInlineRuleSets(config, slots, inlineRuleSetValues, report);
-  appendInlineRuleSets(config, userInlineRuleSets, report);
-  const ruleSets = object(config.route) && Array.isArray(config.route.rule_set) ? config.route.rule_set : [];
-  const definitions: Obj[] = [];
-  const byTag = new Map<string, TemplateInlineRuleSetMatch>();
-  for (const [index, definition] of ruleSets.entries()) {
-    if (!object(definition) || !isInlineRuleSetType(definition.type)) continue;
-    definitions.push(definition);
-    const { tag, rules } = definition;
-    const domainOnly = Array.isArray(rules) && rules.length > 0 && rules.every(isDomainOnly);
-    const unsupportedPlatform = inactiveRules.has(pointer(['route', 'rule_set', index])) ? platform : undefined;
-    for (const name of strings(tag)) byTag.set(name, { domainOnly, unsupportedPlatform });
-  }
-  return { definitions, byTag };
+  return validatedUserInlineRuleSets(userInlineRuleSets, report);
 }
