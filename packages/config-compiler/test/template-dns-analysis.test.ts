@@ -89,6 +89,34 @@ test('attributes full coverage across earlier exact-domain rules without a contr
   assert.ok([...report.branches()].every(({ outcome }) => outcome.kind !== 'route'));
 });
 
+test('includes an unguarded respond in coverage even when its saved answer may be absent', () => {
+  const template = dnsCoverageTemplate.replace('{ "domain": "ok.example", "action": "reject" }',
+    `{ "action": "evaluate", "server": "dns-default" },
+      { "domain": "other.example", "action": "respond" },
+      { "domain": "ok.example", "action": "reject" }`);
+  const expansion = expandDnsCoverage(['other.example', 'ok.example'], template);
+  assert.ok(expansion.exportConfig().ok, JSON.stringify(expansion.diagnostics));
+  const report = expansion.analyzeDns();
+  assert.equal(report.status, 'analyzed');
+  assert.deepEqual(report.coverage.map(({ kind, by }) => ({ kind, by })), [{ kind: 'full', by: [1, 2] }]);
+  const outcomes = [...report.branches()].map(({ outcome }) => outcome.kind);
+  assert.ok(outcomes.includes('respond'));
+  assert.ok(outcomes.includes('missing-response'));
+  assert.ok(!outcomes.includes('route'));
+});
+
+test('finds an exact-domain blocker with a disabled guard and an unconditional blocker for the rest', () => {
+  const template = dnsCoverageTemplate.replace('{ "domain": "ok.example", "action": "reject" }',
+    `{ "domain": "ok.example", "query_dnssec": false, "action": "reject" },
+      { "action": "predefined", "rcode": "REFUSED" }`);
+  const expansion = expandDnsCoverage(['other.example', 'ok.example'], template);
+  assert.ok(expansion.exportConfig().ok, JSON.stringify(expansion.diagnostics));
+  const report = expansion.analyzeDns();
+  assert.equal(report.status, 'analyzed');
+  assert.deepEqual(report.coverage.map(({ kind, by }) => ({ kind, by })), [{ kind: 'full', by: [0, 1] }]);
+  assert.deepEqual([...report.branches()].map(({ outcome }) => outcome.kind), ['reject', 'predefined']);
+});
+
 test('keeps a DNS business reachable after an evaluate or a query-type guarded rejection', () => {
   for (const action of ['"action": "evaluate", "server": "dns-default", "tag": "early"',
     '"action": "reject", "query_type": "A"']) {

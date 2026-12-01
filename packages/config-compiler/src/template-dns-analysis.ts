@@ -49,7 +49,12 @@ export type TemplateDnsAnalysis =
   | { status: 'analyzed'; rules: readonly TemplateRulePreview[]; coverage: readonly TemplateDnsCoverage[];
       branches(): IterableIterator<TemplateDnsBranch> };
 
-type DnsRule = TemplateRulePreview & { errors: readonly TemplateExpansionDiagnostic[]; domains?: readonly string[] };
+type DnsRule = TemplateRulePreview & {
+  errors: readonly TemplateExpansionDiagnostic[];
+  exactDomains?: readonly string[];
+  unconditional: boolean;
+  option?: 'race' | 'speculative';
+};
 type Responses = ReadonlyMap<string | null, TemplateDnsQuery>;
 type Trace = { previous?: Trace } & (
   | { step: Extract<TemplateDnsStep, { kind: 'match' }>; factors: readonly string[]; exactDomains?: readonly string[] }
@@ -62,6 +67,10 @@ const listConditions = new Set(['domain', 'domain_suffix', 'domain_keyword', 'do
 const enabledOnlyConditions = new Set([
   'query_dnssec', 'source_ip_is_private', 'ip_is_private', 'ip_accept_any', 'network_is_expensive', 'network_is_constrained',
 ]);
+
+function isEnabledCondition([key, value]: [string, Json]): boolean {
+  return value !== false || !enabledOnlyConditions.has(key);
+}
 
 function responseTag(value: Json | undefined): string | null {
   return typeof value === 'string' && value ? value : null;
@@ -86,7 +95,7 @@ function match(conditions: Obj, responses: Responses): boolean | TemplateDnsPred
   const needsResponse = matchResponse === true || responseTag(matchResponse) !== null;
   if (needsResponse && !response) return inverted;
   const native = type === undefined || type === '' || type === 'default'
-    ? Object.fromEntries(Object.entries(fields).filter(([key, value]) => value !== false || !enabledOnlyConditions.has(key)))
+    ? Object.fromEntries(Object.entries(fields).filter(isEnabledCondition))
     : conditions;
   if (!Object.keys(native).length) return !inverted;
   return {
@@ -135,10 +144,11 @@ function ruleErrors(rule: TemplateRulePreview, index: number, diagnostics: reado
   });
 }
 
-function exactDomains(conditions: Obj): readonly string[] | undefined {
-  const { type, invert, domain, ...other } = conditions;
+function domainMatch(conditions: Obj): true | readonly string[] | undefined {
+  const { type, invert, domain, match_response: matchResponse, ...other } = conditions;
   if ((type !== undefined && type !== '' && type !== 'default') || (invert !== undefined && invert !== false)
-    || Object.keys(other).length) return;
+    || (matchResponse !== undefined && matchResponse !== false) || Object.entries(other).some(isEnabledCondition)) return;
+  if (domain === undefined) return true;
   if (typeof domain === 'string' && domain) return [domain];
   if (Array.isArray(domain) && domain.length && domain.every((value): value is string => typeof value === 'string' && value !== '')) {
     return domain;
@@ -148,43 +158,47 @@ function exactDomains(conditions: Obj): readonly string[] | undefined {
 function describeCoverage(rules: readonly DnsRule[], servers: readonly Obj[]): TemplateDnsCoverage[] {
   const coverage: TemplateDnsCoverage[] = [];
   const blocked = new Map<string, number>();
+  const noResponses: Responses = new Map();
+  let unconditionalBlocker: number | undefined;
   // FakeIP routes may be skipped for internal resolution.
   const terminalServers = new Set(servers.filter(server => typeof server.type === 'string' && server.type !== 'fakeip')
     .map(server => server.tag));
-  for (const [index, { domains, action, source, errors }] of rules.entries()) {
-    if (!domains || errors.length) continue;
-    if (source.kind === 'business') {
-      const blockers = domains.map(domain => blocked.get(domain));
+  for (const [index, rule] of rules.entries()) {
+    const { exactDomains, unconditional, source, errors } = rule;
+    if (errors.length || (!exactDomains && !unconditional)) continue;
+    const outcome = finishRule(index, rule, noResponses);
+    if (source.kind === 'business' && exactDomains) {
+      const blockers = exactDomains.map(domain => blocked.get(domain) ?? unconditionalBlocker);
       const by = [...new Set(blockers.flatMap(rule => rule === undefined ? [] : [rule]))].sort((a, b) => a - b);
       if (by.length) {
         const kind = blockers.includes(undefined) ? 'partial' : 'full';
-        const server = action.action === 'route' && typeof action.server === 'string' ? action.server : null;
+        const server = outcome.kind === 'route' ? outcome.server : null;
         const business = `业务 ${JSON.stringify(source.id)} 的 DNS 匹配条件`;
-        const selection = server ? `DNS 服务器 ${JSON.stringify(server)}` : '';
-        const message = kind === 'full' ? `${business}已被前序规则完全覆盖${server ? `，无法由该业务选中 ${selection}` : ''}`
-          : `${business}只有部分可证明被前序规则覆盖，其他条件仍可能${server ? `选中 ${selection}` : '到达该业务'}`;
+        const message = kind === 'full'
+          ? `${business}已被前序规则完全覆盖${server ? `，无法由该业务选中 DNS 服务器 ${JSON.stringify(server)}` : ''}`
+          : `${business}只有部分可证明被前序规则覆盖，可在分支中查看其余域名的去向`;
         coverage.push({ kind, business: source, by, server, message });
       }
     }
-    if (action.race === true || action.speculative === true) continue;
-    if (action.action === 'reject' || action.action === 'predefined'
-      || action.action === 'route' && typeof action.server === 'string' && action.server && terminalServers.has(action.server)) {
-      for (const domain of domains) if (!blocked.has(domain)) blocked.set(domain, index);
+    // An unguarded respond ends the query whether or not there is a saved response.
+    const terminal = outcome.kind === 'reject' || outcome.kind === 'predefined' || outcome.kind === 'missing-response'
+      || (outcome.kind === 'route' && terminalServers.has(outcome.server));
+    if (terminal && unconditionalBlocker === undefined) {
+      if (unconditional) unconditionalBlocker = index;
+      for (const domain of exactDomains ?? []) if (!blocked.has(domain)) blocked.set(domain, index);
     }
   }
   return coverage;
 }
 
-function finishRule(
-  rule: number, { action, option, server, method, rcode, tag }: {
-    action: Json; option?: 'race' | 'speculative'; server?: Json; method?: Json; rcode?: Json; tag: string | null;
-  },
-  responses: Responses,
-): TemplateDnsOutcome {
+function finishRule(rule: number, entry: DnsRule, responses: Responses): TemplateDnsOutcome {
+  const { action = null, server, method, rcode } = entry.action;
+  const { option } = entry;
   if (option) return { kind: 'unsupported', rule, action, option };
   const terminal = { rule, skipsFrom: rule + 1 };
   switch (action) {
     case 'respond': {
+      const tag = entry.conditions.type === 'logical' ? null : responseTag(entry.conditions.match_response);
       const query = responses.get(tag);
       return query ? { kind: 'respond', query, ...terminal } : { kind: 'missing-response', tag, ...terminal };
     }
@@ -204,8 +218,12 @@ export function analyzeTemplateDns(
 ): TemplateDnsAnalysis {
   const servers = objects(object(dns) ? dns.servers : undefined);
   const final = object(dns) ? dns.final || servers[0]?.tag : undefined;
-  const entries = rules.map((rule, index) => ({ ...rule, errors: ruleErrors(rule, index, diagnostics),
-    domains: exactDomains(rule.conditions) }));
+  const entries = rules.map((rule, index): DnsRule => {
+    const { race, speculative } = rule.action;
+    const match = domainMatch(rule.conditions);
+    return { ...rule, errors: ruleErrors(rule, index, diagnostics), exactDomains: match === true ? undefined : match,
+      unconditional: match === true, option: race === true ? 'race' : speculative === true ? 'speculative' : undefined };
+  });
   return {
     status: 'analyzed', rules: structuredClone(rules), coverage: structuredClone(describeCoverage(entries, servers)),
     branches: () => walkDnsRules(entries, responseTag(final)),
@@ -235,13 +253,13 @@ function* walkDnsRules(entries: readonly DnsRule[], defaultServer: string | null
     const next = { rule: rule + 1, responses };
     const predicate = match(entry.conditions, responses);
     const factors = typeof predicate === 'boolean' ? undefined : predicateFactors(predicate);
-    const matches = factors ? knownMatch(factors, entry.domains, trace) : predicate;
+    const matches = factors ? knownMatch(factors, entry.exactDomains, trace) : predicate;
     if (matches === false) {
       pending.push({ ...next, trace });
       continue;
     }
     if (matches === undefined && factors && typeof predicate !== 'boolean') {
-      pending.push({ ...next, trace: { previous: trace, factors, exactDomains: entry.domains,
+      pending.push({ ...next, trace: { previous: trace, factors, exactDomains: entry.exactDomains,
         step: { kind: 'match', rule, predicate, matched: false } } });
       trace = { previous: trace, factors, step: { kind: 'match', rule, predicate, matched: true } };
     }
@@ -250,8 +268,8 @@ function* walkDnsRules(entries: readonly DnsRule[], defaultServer: string | null
       continue;
     }
 
-    const { action = null, server, tag, race, speculative, method, rcode } = entry.action;
-    const option = race === true ? 'race' : speculative === true ? 'speculative' : undefined;
+    const { action, server, tag } = entry.action;
+    const { option } = entry;
     if (action === 'evaluate' && !option && typeof server === 'string' && server) {
       const key = responseTag(tag);
       const query = { rule, server, tag: key };
@@ -269,7 +287,6 @@ function* walkDnsRules(entries: readonly DnsRule[], defaultServer: string | null
       pending.push({ ...next, trace });
       continue;
     }
-    const referencedTag = entry.conditions.type === 'logical' ? null : responseTag(entry.conditions.match_response);
-    yield branch(finishRule(rule, { action, option, server, method, rcode, tag: referencedTag }, responses), trace);
+    yield branch(finishRule(rule, entry, responses), trace);
   }
 }
