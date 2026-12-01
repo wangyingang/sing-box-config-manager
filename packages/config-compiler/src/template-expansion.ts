@@ -332,15 +332,18 @@ export function expandTemplate({
 
   validateDnsDependencies(config, outbounds, preview, report);
 
+  let json: string | undefined;
   if (line === parsed.value.versionLine) {
     try {
+      // Validate the JSON that export returns, including any changes made by serialization.
+      json = JSON.stringify(config);
       if (typeof target.schema !== 'boolean' && !object(target.schema)) throw new TypeError();
       // Each call owns its Schema, even when different snapshots share the same $id.
       const validator = compileSchema(target.schema, {
         formatAssertion: 'meta-schema', throwOnInvalidSchema: true, throwOnInvalidRef: true,
       });
       const invalidTemplatePaths: string[] = [];
-      for (const issue of validator.validate(config).errors) {
+      for (const issue of validator.validate(JSON.parse(json)).errors) {
         const property = issue.code === 'required-property-error' || issue.code === 'additional-property-error'
           ? issue.data.key : undefined;
         const path = issue.data.pointer.replace(/^#/, '') + (typeof property === 'string' ? pointer([property]) : '');
@@ -358,7 +361,8 @@ export function expandTemplate({
         }
       }
     } catch {
-      error('TARGET_SCHEMA_INVALID', '/target/schema', '无法使用调用方提供的 Schema 进行离线校验');
+      if (json === undefined) error('CONFIG_JSON_INVALID', '', '无法将展开后的配置序列化为 JSON');
+      else error('TARGET_SCHEMA_INVALID', '/target/schema', '无法使用调用方提供的 Schema 进行离线校验');
     }
   }
 
@@ -394,6 +398,7 @@ export function expandTemplate({
     analyzeDns: () => analyzeTemplateDns(dns, dnsRules, analysisDiagnostics),
     analyzeRoute: () => analyzeTemplateRoute(structuredClone(routeRules), structuredClone(analysisDiagnostics),
       outboundTypes, fallback, { unavailable: unavailableRuleSets, conflicts: ruleSets.conflicts }),
-    exportConfig: () => allowed ? { ok: true, value: { json: JSON.stringify(config), version }, diagnostics } : { ok: false, diagnostics },
+    exportConfig: () => allowed && json !== undefined
+      ? { ok: true, value: { json, version }, diagnostics } : { ok: false, diagnostics },
   };
 }

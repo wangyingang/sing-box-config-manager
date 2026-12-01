@@ -119,6 +119,10 @@ function indexResources(config: Obj, templateOutboundCount: number, ruleSetOrigi
           report({ severity: 'error', code: 'USER_OUTBOUND_TYPE_INVALID', path: pointer([...path, 'type']),
             message: '用户出站必须是代理节点或代理组' });
         }
+        if (typeof definition.server_port === 'number' && !Number.isFinite(definition.server_port)) {
+          report({ severity: 'error', code: 'OUTBOUND_SERVER_PORT_INVALID', path: pointer([...path, 'server_port']),
+            message: '代理节点的 server_port 必须是有限数值' });
+        }
       }
       const effectiveTag = tag || (indexedSections.has(String(section[0])) ? String(index) : '');
       const tagPath = [...path, 'tag'];
