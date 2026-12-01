@@ -109,6 +109,14 @@ const businesses: TemplateBusiness[] = [{
 - Route 的 `outbound` 选择实际节点、代理组或模板直连出站的 tag。DNS 的 `server` 选择实际 DNS 服务器的 tag。两侧都可用 `{ type: 'reject' }`。
 - 业务规则的 `source` 提供 `id`、输入 `path` 和存在时的模板标记位置 `insertion`。错误诊断通过 `business` 提供同一来源。没有插入标记时，对应业务显示在该侧固定规则之后并阻止导出。其余错误业务保留在标记处，修正输入后可重新展开并直接导出。
 
+### 按本次请求生成 ECS 二次查询
+
+- 在 `expandTemplate` 的 `settings.ecsEnabled` 传入用户的开关，在 `trustedEcsSubnet` 传入本次已核验的中国公网 IPv4 `/24` 网络地址。查不到可信网段时传 `null`。调用方负责核验请求来源、地址是否为公网及其归属。
+- ECS 已启用、网段可用且两条 `@with-ecs` 规则均适用于目标平台时，预览和导出保留整对规则。Compiler 只在二次 `evaluate` 上写入 `client_subnet`，同时移除该规则上与之冲突的 `remove_client_subnet: true`。
+- ECS 关闭、网段缺失或配对规则不适用于目标平台时，预览和导出省略整对规则。保留模板的首次查询、响应和回退，也保留其余规则原有的 `remove_client_subnet` 选择。
+- DNS 业务指定服务器时，可在 `businesses[].dns.action` 设置 `removeClientSubnet: true` 移除请求自带的 ECS。省略或设为 `false` 时，预览和导出省略 `remove_client_subnet`。这个选择独立于本次是否生成 ECS 二次查询。
+- `inspectTemplate` 会报告固定 ECS 网段的字段路径和行列。用户出站的域名解析设置也不能提供固定网段。移除二次查询后，其他保留规则若仍引用已移除的响应，Compiler 会在引用位置报告错误并阻止导出。标记和查询顺序参见[模板作者指南](docs/template-authoring.md#ecs-的两条标记怎样配合)。
+
 ## 从配置选择到完整配置
 
 **Base Template（基础模板）** 提供公共资源、平台 DNS 差异和策略预设。**节点修订（NodeRevision）** 保存某个代理服务器的一版连接信息；Recipe 引用该修订，并为它分配出站 tag，即配置内引用该出站的标识；这个引用称为 **Node Binding（节点绑定）**。

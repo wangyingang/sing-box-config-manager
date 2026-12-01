@@ -1,6 +1,6 @@
 import { object, objects, strings } from './json.js';
 import { isOutboundReferenceField, type TemplateInspection, type TemplateOutboundReference } from './template-inspection.js';
-import { pointer } from './template-jsonc.js';
+import { isClientSubnetField, pointer } from './template-jsonc.js';
 import type { Diagnostic, Json, Obj } from './types.js';
 import type { TargetPlatform } from './target-platform.js';
 
@@ -41,7 +41,7 @@ function isProxyGroup(type: Json | undefined): boolean {
 }
 
 function visitOutboundFields(
-  config: Obj, inactive: ReadonlySet<string>, visit: (owner: Obj, key: string, path: Path) => void,
+  config: Obj, inactive: ReadonlySet<string>, visit: (owner: Obj, key: string, path: Path) => void, report: Report,
 ) {
   function walk(value: Json, path: Path, inboundType?: Json) {
     if (Array.isArray(value)) {
@@ -57,6 +57,10 @@ function visitOutboundFields(
       }
       for (const [key, item] of Object.entries(value)) {
         const field = [...path, key];
+        if (path[0] === 'outbounds' && isClientSubnetField(field)) {
+          report({ severity: 'error', code: 'TEMPLATE_FIXED_CLIENT_SUBNET', path: pointer(field),
+            message: '出站不能固定 client_subnet，ECS 网段只能由本次请求提供' });
+        }
         if (isOutboundReferenceField(field, value.type, value.action, inboundType)) visit(value, key, field);
         if (Array.isArray(item) || object(item)) walk(item, field, inboundType);
       }
@@ -197,7 +201,7 @@ function findDirectPath(
 }
 
 export function expandOutbounds(
-  config: Obj, template: TemplateInspection, platform: TargetPlatform,
+  config: Obj, template: TemplateInspection, { platform, inactiveRules }: { platform: TargetPlatform; inactiveRules: ReadonlySet<string> },
   { userOutbounds = [], outboundMemberAppends = {}, outboundSelections = {} }: TemplateOutboundInputs,
   report: Report,
 ) {
@@ -234,8 +238,6 @@ export function expandOutbounds(
     }
   }
 
-  const inactive = new Set(template.platformRestrictions
-    .filter(({ platforms }) => !platforms.includes(platform)).map(({ location }) => location.path));
   function checkReference(tag: string, path: string) {
     if (outbounds.has(tag)) return;
     const other = tags.get(tag);
@@ -244,7 +246,7 @@ export function expandOutbounds(
   }
 
   const detours = new Map<string, Edge[]>();
-  visitOutboundFields(config, inactive, (owner, key, path) => {
+  visitOutboundFields(config, inactiveRules, (owner, key, path) => {
     const location = pointer(path);
     const binding = bindings.get(location);
     if (binding === null) return;
@@ -267,7 +269,7 @@ export function expandOutbounds(
       edges.push({ tag: value, path: location });
       detours.set(tag, edges);
     }
-  });
+  }, report);
 
   const groups = new Map<string, Edge[]>();
   const graph = new Map<string, Edge[]>();

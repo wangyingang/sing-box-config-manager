@@ -16,7 +16,7 @@ export interface TemplateBusiness {
   enabled?: boolean;
   dns?: {
     domains?: readonly TemplateBusinessDomain[];
-    action: { type: 'route'; server?: string } | { type: 'reject' };
+    action: { type: 'route'; server?: string; removeClientSubnet?: boolean } | { type: 'reject' };
   };
   route: {
     domains?: readonly TemplateBusinessDomain[];
@@ -102,6 +102,9 @@ export function expandBusinessRules(
       const tag = field === 'server' ? ('server' in choice ? choice.server : undefined)
         : ('outbound' in choice ? choice.outbound : undefined);
       if (tag !== undefined) action[field] = tag;
+      if (field === 'server' && tag && 'removeClientSubnet' in choice && choice.removeClientSubnet === true) {
+        action.remove_client_subnet = true;
+      }
       if (!tag || !targets.has(tag)) {
         const [code, resource] = field === 'server'
           ? ['BUSINESS_DNS_SERVER_INVALID', 'DNS 服务器'] : ['BUSINESS_OUTBOUND_INVALID', '代理节点、代理组或模板直连出站'];

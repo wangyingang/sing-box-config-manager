@@ -26,6 +26,20 @@ export function pointer(path: JSONPath): string {
   return path.map((part) => '/' + String(part).replaceAll('~', '~0').replaceAll('/', '~1')).join('');
 }
 
+export function isClientSubnetField(path: JSONPath): boolean {
+  const option = (part: string | number | undefined) => typeof part === 'string' ? part.toLowerCase() : undefined;
+  if (option(path.at(-1)) !== 'client_subnet') return false;
+  const section = option(path[0]);
+  const collection = option(path[1]);
+  if (section === 'dns' && path.length === 2) return true;
+  if (path.length === 4 && typeof path[2] === 'number') {
+    if (section === 'dns' && (collection === 'rules' || collection === 'servers')) return true;
+    if (section === 'route' && collection === 'rules') return true;
+  }
+  const parent = option(path.at(-2));
+  return parent === 'domain_resolver' || parent === 'default_domain_resolver' || parent === 'stun_domain_resolver';
+}
+
 export function parseTemplateJsonc(text: string) {
   // Ignore a UTF-8 BOM decoded as the first character, preserving source offsets.
   const source = text.startsWith('\uFEFF') ? ' ' + text.slice(1) : text;
@@ -111,6 +125,13 @@ export function parseTemplateJsonc(text: string) {
             const original = locate(path, first);
             error('TEMPLATE_FIELD_DUPLICATE', path, key.offset,
               `字段 ${JSON.stringify(key.value)} 在同一对象中重复，首次出现在第 ${original.line} 行`, original);
+          }
+          if (key.value.toLowerCase() === 'client_subnet') {
+            const path = getNodePath(key);
+            if (isClientSubnetField(path)) {
+              error('TEMPLATE_FIXED_CLIENT_SUBNET', pointer(path), key.offset,
+                '模板不能固定 client_subnet，请使用 @with-ecs 由本次请求提供网段');
+            }
           }
           pending.push(value);
         }

@@ -1,5 +1,6 @@
+import ipaddr from 'ipaddr.js';
 import { compileSchema } from 'json-schema-library';
-import { findNodeAtLocation, getNodeValue, type Node } from 'jsonc-parser';
+import { findNodeAtLocation, getNodePath, getNodeValue, type Node } from 'jsonc-parser';
 import { object } from './json.js';
 import { isTargetPlatform, type TargetPlatform } from './target-platform.js';
 import { expandBusinessRules, type TemplateBusiness, type TemplateBusinessRuleSource } from './template-businesses.js';
@@ -13,8 +14,14 @@ export interface TemplateExpansionInput extends TemplateOutboundInputs {
   platform: TargetPlatform;
   /** A full version and its corresponding, self-contained JSON Schema. */
   target: { version: string; schema: unknown };
-  /** Omit logLevel to follow the template, including future changes to its default. */
-  settings?: { logLevel?: string };
+  settings?: {
+    /** Omit to follow the template, including future changes to its default. */
+    logLevel?: string;
+    /** Enable the optional ECS second query for requests with a trusted subnet. */
+    ecsEnabled?: boolean;
+  };
+  /** This request's caller-verified Chinese public IPv4 /24, or null if unavailable. */
+  trustedEcsSubnet?: string | null;
   /** The caller's business order is shared by DNS and Route. */
   businesses?: readonly TemplateBusiness[];
 }
@@ -67,6 +74,36 @@ function versionLine(version: string): string | undefined {
   if (match && match[0] === version && !match[3]?.split('.').some(part => /^0\d+$/.test(part))) {
     return `${match[1]}.${match[2]}`;
   }
+}
+
+function isIPv4Network24(subnet: string): boolean {
+  return typeof subnet === 'string' && subnet.endsWith('.0/24')
+    && ipaddr.IPv4.isValidFourPartDecimal(subnet.slice(0, -3));
+}
+
+function dnsRuleOption(rule: Node, name: string): Node | undefined {
+  if (rule.type !== 'object') return;
+  // The native JSON decoder also accepts case variants when the caller's Schema allows them.
+  let value: Node | undefined;
+  for (const property of rule.children ?? []) {
+    const [key, field] = property.children ?? [];
+    if (key?.value.toLowerCase() === name) value = field;
+  }
+  return value;
+}
+
+function dnsResponseReferences(rule: Node, response: string | true): Node[] {
+  const action = dnsRuleOption(rule, 'action');
+  if (dnsRuleOption(rule, 'type')?.value === 'logical') {
+    const children = dnsRuleOption(rule, 'rules')?.children ?? [];
+    const references = children.flatMap(child => dnsResponseReferences(child, response));
+    if (response === true && action?.value === 'respond') references.push(action);
+    return references;
+  }
+  const match = dnsRuleOption(rule, 'match_response');
+  if (match?.value === response) return [match];
+  if (response === true && action?.value === 'respond' && !(match?.type === 'string' && match.value)) return [action];
+  return [];
 }
 
 function nativeActionProperties(schema: unknown, section: 'dns' | 'route', action: Json): Obj | undefined {
@@ -126,7 +163,7 @@ function nodeAtPointer(root: Node, path: string, nearest = false): Node | undefi
 
 /** Expand once for ordered rule preview and repeatable, validated JSON export. */
 export function expandTemplate({
-  template, platform, target, settings, businesses = [], ...outboundInputs
+  template, platform, target, settings, trustedEcsSubnet, businesses = [], ...outboundInputs
 }: TemplateExpansionInput): TemplateExpansion {
   const parsed = readTemplate(template);
   const diagnostics: TemplateExpansionDiagnostic[] = parsed.diagnostics;
@@ -148,17 +185,40 @@ export function expandTemplate({
     error('TEMPLATE_PLATFORM_UNSUPPORTED', '/platform', `模板不适用于目标平台 ${platform}`);
   }
   const config = getNodeValue(parsed.root) as Obj;
-  const { preview: outboundPreview, businessTargets } = expandOutbounds(config, parsed.value, platform, outboundInputs, diagnostic => {
-    const node = nodeAtPointer(parsed.root, diagnostic.path)
-      ?? nodeAtPointer(parsed.root, diagnostic.path.slice(0, diagnostic.path.lastIndexOf('/')));
-    diagnostics.push({ ...diagnostic, ...(node && node !== parsed.root && parsed.locate(diagnostic.path, node.offset)) });
-  });
   if (settings?.logLevel !== undefined) {
     if (config.log === undefined || object(config.log)) config.log = { ...config.log, level: settings.logLevel };
     else error('TEMPLATE_LOG_INVALID', '/log', '模板的 log 必须是对象才能覆盖日志级别');
   }
 
-  const platformRestrictions = new Map(parsed.value.platformRestrictions.map(({ location, platforms }) => [location.path, platforms]));
+  const inactiveRules = new Set(parsed.value.platformRestrictions
+    .filter(({ platforms }) => !platforms.includes(platform)).map(({ location }) => location.path));
+  const ecsRules = parsed.value.ecsRules;
+  let ecsSubnet: string | undefined;
+  let removedEvaluate: Node | undefined;
+  if (ecsRules) {
+    const evaluatePath = ecsRules.evaluate.path;
+    const respondPath = ecsRules.respond.path;
+    if (settings?.ecsEnabled === true && trustedEcsSubnet != null
+      && !inactiveRules.has(evaluatePath) && !inactiveRules.has(respondPath)) {
+      if (isIPv4Network24(trustedEcsSubnet)) ecsSubnet = trustedEcsSubnet;
+      else error('TEMPLATE_ECS_SUBNET_INVALID', '/trustedEcsSubnet', '需要 IPv4 /24 的网络地址');
+    }
+    if (ecsSubnet === undefined) {
+      inactiveRules.add(evaluatePath);
+      inactiveRules.add(respondPath);
+      removedEvaluate = nodeAtPointer(parsed.root, evaluatePath);
+    }
+  }
+  const { preview: outboundPreview, businessTargets } = expandOutbounds(config, parsed.value, { platform, inactiveRules }, outboundInputs, diagnostic => {
+    const node = nodeAtPointer(parsed.root, diagnostic.path)
+      ?? nodeAtPointer(parsed.root, diagnostic.path.slice(0, diagnostic.path.lastIndexOf('/')));
+    diagnostics.push({ ...diagnostic, ...(node && node !== parsed.root && parsed.locate(diagnostic.path, node.offset)) });
+  });
+
+  // Only check references that could lose their preceding evaluate due to ECS filtering.
+  const removedTag = removedEvaluate && dnsRuleOption(removedEvaluate, 'tag')?.value;
+  const removedResponse = typeof removedTag === 'string' && removedTag ? removedTag : true;
+  let hasReplacementResponse = false;
   for (const section of ['dns', 'route'] as const) {
     const options = config[section];
     const nodes = findNodeAtLocation(parsed.root, [section, 'rules'])?.children;
@@ -181,9 +241,26 @@ export function expandTemplate({
     for (const [index, rule] of options.rules.entries()) {
       if (index === insertion?.index) insertBusinesses();
       const path = `/${section}/rules/${index}`;
-      const platforms = platformRestrictions.get(path);
-      if (platforms && !platforms.includes(platform)) continue;
-      const location = parsed.locate(path, nodes[index].offset);
+      if (inactiveRules.has(path)) continue;
+      const node = nodes[index];
+      if (section === 'dns' && removedEvaluate && !hasReplacementResponse && object(rule)) {
+        if (node.offset > removedEvaluate.offset) {
+          for (const reference of dnsResponseReferences(node, removedResponse)) {
+            diagnostics.push({ severity: 'error', code: 'TEMPLATE_ECS_RESPONSE_REMOVED',
+              ...parsed.locate(pointer(getNodePath(reference)), reference.offset), message: '此规则引用的 ECS 二次响应已随查询移除' });
+          }
+        }
+        hasReplacementResponse = dnsRuleOption(node, 'action')?.value === 'evaluate'
+          && (dnsRuleOption(node, 'tag')?.value || true) === removedResponse;
+      }
+      if (ecsSubnet !== undefined && path === ecsRules?.evaluate.path && object(rule)) {
+        rule.client_subnet = ecsSubnet;
+        // sing-box rejects a rule that sets a subnet and also asks to remove it.
+        for (const field of Object.keys(rule)) {
+          if (field.toLowerCase() === 'remove_client_subnet' && rule[field] === true) delete rule[field];
+        }
+      }
+      const location = parsed.locate(path, node.offset);
       preview[section].push(object(rule) ? previewRule(rule, section, location, target.schema)
         : { conditions: {}, action: {}, source: { kind: 'template', location } });
       output.push(rule);
