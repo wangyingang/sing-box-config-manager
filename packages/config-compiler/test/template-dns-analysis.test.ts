@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { expandTemplate } from '../src/index.js';
+import { expandTemplate, type TemplateExpansionInput } from '../src/index.js';
 import { ecsInput, ecsTemplate } from './template-ecs-fixture.js';
 
 test('explains the second query, saved answers and early returns in final DNS order', () => {
@@ -109,6 +109,200 @@ test('stops a matching invalid DNS business at its insertion and continues the b
   assert.ok(branches.some(({ steps, outcome }) => outcome.kind === 'respond'
     && steps[0].kind === 'match' && !steps[0].matched));
   assert.equal(expanded.exportConfig().ok, false);
+});
+
+const businessDnsInput = {
+  ...ecsInput,
+  template: `// @sing-box-version 1.14
+{
+  "dns": {
+    "servers": [
+      { "type": "udp", "tag": "dns-default", "server": "192.0.2.53" },
+      { "type": "udp", "tag": "dns-business", "server": "192.0.2.54" }
+    ],
+    "rules": [
+      // @user-dns-rules
+    ]
+  },
+  "http_clients": [{ "tag": "downloads" }],
+  "route": {
+    "default_http_client": "downloads",
+    "rules": [
+      // @user-route-rules
+    ]
+  }
+}`,
+} satisfies TemplateExpansionInput;
+
+const firstSet = {
+  id: 'first-set', tag: 'shared-tag', url: 'https://rules.example/stable/first.srs', usage: 'domain',
+} as const;
+const secondSet = { ...firstSet, id: 'second-set', url: 'https://rules.example/stable/second.srs' };
+
+test('keeps both conflicting DNS businesses reachable and explains each invalid hit', () => {
+  const input = {
+    ...businessDnsInput,
+    publicRuleSets: [firstSet, secondSet],
+    businesses: [
+      { id: 'choose-server', dns: { publicRuleSets: [firstSet.id], action: { type: 'route', server: 'dns-business' } },
+        route: { domains: [{ value: 'first.example' }], action: { type: 'reject' } } },
+      { id: 'deny-query', dns: { publicRuleSets: [secondSet.id], action: { type: 'reject' } },
+        route: { domains: [{ value: 'second.example' }], action: { type: 'reject' } } },
+    ],
+  } satisfies TemplateExpansionInput;
+  const draft = expandTemplate(input);
+  const report = draft.analyzeDns();
+  assert.equal(report.status, 'analyzed');
+  assert.deepEqual(report.rules, draft.preview.dns);
+  assert.deepEqual(report.rules.map(({ source }) => source.kind === 'business' && source.id), ['choose-server', 'deny-query']);
+  const exported = draft.exportConfig();
+  assert.equal(exported.ok, false);
+  assert.ok(exported.diagnostics.some(diagnostic => diagnostic.code === 'RULE_SET_TAG_CONFLICT'));
+
+  const branches = [...report.branches()];
+  assert.deepEqual(branches.map(({ outcome }) => outcome.kind), ['invalid-rule', 'invalid-rule', 'default']);
+  for (const [index, id] of ['choose-server', 'deny-query'].entries()) {
+    const { outcome, steps } = branches[index];
+    assert.equal(outcome.kind, 'invalid-rule');
+    assert.equal(outcome.rule, index);
+    assert.ok(outcome.diagnostics.some(diagnostic => diagnostic.code === 'RULE_SET_TAG_CONFLICT'
+      && diagnostic.business?.id === id && diagnostic.path.startsWith(`/businesses/${index}/dns`)
+      && diagnostic.message.includes('shared-tag')));
+    assert.deepEqual(steps.map(step => step.kind === 'match' && [step.rule, step.matched]),
+      index === 0 ? [[0, true]] : [[0, false], [1, true]]);
+  }
+
+  const repaired = expandTemplate({ ...input, publicRuleSets: [firstSet, { ...secondSet, tag: 'second-tag' }] });
+  const fixedReport = repaired.analyzeDns();
+  assert.equal(fixedReport.status, 'analyzed');
+  assert.deepEqual([...fixedReport.branches()].map(({ outcome }) => outcome), [
+    { kind: 'route', rule: 0, server: 'dns-business', skipsFrom: 1 },
+    { kind: 'reject', rule: 1, method: 'default', skipsFrom: 2 },
+    { kind: 'default', server: 'dns-default' },
+  ]);
+  assert.equal(repaired.exportConfig().ok, true);
+});
+
+test('keeps the original diagnostic for each DNS business in a three-way tag conflict', () => {
+  const thirdSet = { ...firstSet, id: 'third-set', url: 'https://rules.example/stable/third.srs' };
+  const draft = expandTemplate({
+    ...businessDnsInput,
+    publicRuleSets: [firstSet, secondSet, thirdSet],
+    businesses: [firstSet, secondSet, thirdSet].map(({ id }) => ({
+      id, dns: { publicRuleSets: [id], action: { type: 'reject' } },
+      route: { domains: [{ value: `${id}.example` }], action: { type: 'reject' } },
+    })),
+  });
+  const report = draft.analyzeDns();
+  assert.equal(report.status, 'analyzed');
+  const branches = [...report.branches()];
+  assert.deepEqual(branches.map(({ outcome }) => outcome.kind), ['invalid-rule', 'invalid-rule', 'invalid-rule', 'default']);
+  for (const [index, id] of ['first-set', 'second-set', 'third-set'].entries()) {
+    const { outcome } = branches[index];
+    assert.equal(outcome.kind, 'invalid-rule');
+    assert.equal(outcome.rule, index);
+    assert.ok(outcome.diagnostics.some(diagnostic => diagnostic.code === 'RULE_SET_TAG_CONFLICT'
+      && diagnostic.business?.id === id && diagnostic.message.includes(`/businesses/${index}/dns/publicRuleSets/0`)));
+  }
+});
+
+test('keeps a later DNS rule reachable when an earlier business selects a missing catalog ID', () => {
+  const dnsAction = { type: 'route', server: 'dns-business' } as const;
+  const input = {
+    ...businessDnsInput,
+    publicRuleSets: [firstSet],
+    businesses: [
+      { id: 'catalog-selection', dns: { publicRuleSets: ['missing-id'], action: dnsAction },
+        route: { domains: [{ value: 'first.example' }], action: { type: 'reject' } } },
+      { id: 'deny-query', dns: { domains: [{ value: 'second.example' }], action: { type: 'reject' } },
+        route: { domains: [{ value: 'second.example' }], action: { type: 'reject' } } },
+    ],
+  } satisfies TemplateExpansionInput;
+  const draft = expandTemplate(input);
+  const report = draft.analyzeDns();
+  assert.equal(report.status, 'analyzed');
+  assert.deepEqual(report.rules, draft.preview.dns);
+  assert.deepEqual(report.rules.map(({ source }) => source.kind === 'business' && source.id), ['catalog-selection', 'deny-query']);
+  assert.equal(draft.exportConfig().ok, false);
+
+  const [invalid, rejects, fallback] = [...report.branches()];
+  assert.equal(invalid.outcome.kind, 'invalid-rule');
+  assert.equal(invalid.outcome.rule, 0);
+  assert.ok(invalid.outcome.diagnostics.some(diagnostic => diagnostic.code === 'PUBLIC_RULE_SET_UNKNOWN'
+    && diagnostic.business?.id === 'catalog-selection' && diagnostic.path === '/businesses/0/dns/publicRuleSets/0'
+    && diagnostic.message.includes('missing-id')));
+  assert.deepEqual(invalid.steps, [
+    { kind: 'match', rule: 0, predicate: { kind: 'native', conditions: {}, unresolvedRuleSets: true }, matched: true },
+  ]);
+  assert.deepEqual(rejects.outcome, { kind: 'reject', rule: 1, method: 'default', skipsFrom: 2 });
+  assert.deepEqual(rejects.steps.map(step => step.kind === 'match' && [step.rule, step.matched]), [[0, false], [1, true]]);
+  assert.deepEqual(fallback.outcome, { kind: 'default', server: 'dns-default' });
+
+  const repaired = expandTemplate({ ...input, businesses: [
+    { ...input.businesses[0], dns: { publicRuleSets: [firstSet.id], action: dnsAction } },
+    input.businesses[1],
+  ] });
+  const fixedReport = repaired.analyzeDns();
+  assert.equal(fixedReport.status, 'analyzed');
+  assert.deepEqual([...fixedReport.branches()].map(({ outcome }) => outcome), [
+    { kind: 'route', rule: 0, server: 'dns-business', skipsFrom: 1 },
+    { kind: 'reject', rule: 1, method: 'default', skipsFrom: 2 },
+    { kind: 'default', server: 'dns-default' },
+  ]);
+  assert.equal(repaired.exportConfig().ok, true);
+});
+
+test('uses known domain matches even when a DNS business also selects a missing catalog ID', () => {
+  const domain = { match: 'domain', value: 'known.example' } as const;
+  const draft = expandTemplate({
+    ...businessDnsInput,
+    template: businessDnsInput.template.replace('      // @user-dns-rules', `
+      { "domain": "known.example", "action": "evaluate", "server": "dns-business" },
+      // @user-dns-rules`),
+    businesses: [
+      { id: 'incomplete', dns: { domains: [domain], publicRuleSets: ['missing-id'], action: { type: 'reject' } },
+        route: { domains: [domain], action: { type: 'reject' } } },
+      { id: 'known-domain', dns: { domains: [domain], action: { type: 'route', server: 'dns-business' } },
+        route: { domains: [domain], action: { type: 'reject' } } },
+    ],
+  });
+  const report = draft.analyzeDns();
+  assert.equal(report.status, 'analyzed');
+  const branches = [...report.branches()];
+  assert.deepEqual(branches.map(({ outcome }) => outcome.kind), ['invalid-rule', 'invalid-rule', 'invalid-rule', 'default']);
+  const afterEvaluate = branches.filter(({ steps }) => steps.some(step => step.kind === 'evaluate'));
+  assert.equal(afterEvaluate.length, 2);
+  assert.ok(afterEvaluate.every(({ outcome }) => outcome.kind === 'invalid-rule' && outcome.rule === 1));
+});
+
+test('uses separate query-type facts when a fixed DNS rule uses a conflicting local tag', () => {
+  const draft = expandTemplate({
+    ...businessDnsInput,
+    template: businessDnsInput.template
+      .replace('      // @user-dns-rules', `
+      { "query_type": "A", "action": "reject" },
+      { "query_type": "A", "rule_set": "shared-tag", "action": "reject" },
+      // @user-dns-rules`)
+      .replace('    "default_http_client": "downloads",', `
+    "default_http_client": "downloads",
+    "rule_set": [{ "type": "inline", "tag": "shared-tag", "rules": [{ "domain": "known.example" }] }],`),
+    publicRuleSets: [firstSet],
+    businesses: [
+      { id: 'inline', dns: { ruleSets: ['shared-tag'], action: { type: 'reject' } },
+        route: { domains: [{ value: 'known.example' }], action: { type: 'reject' } } },
+      { id: 'public', dns: { publicRuleSets: [firstSet.id], action: { type: 'reject' } },
+        route: { domains: [{ value: 'other.example' }], action: { type: 'reject' } } },
+    ],
+  });
+  const report = draft.analyzeDns();
+  assert.equal(report.status, 'analyzed');
+  const branches = [...report.branches()];
+  assert.deepEqual(branches.map(({ outcome }) => outcome.kind), ['reject', 'invalid-rule', 'invalid-rule', 'default']);
+  const inline = branches[1].outcome;
+  assert.equal(inline.kind, 'invalid-rule');
+  assert.equal(inline.rule, 2);
+  assert.ok(inline.diagnostics.some(diagnostic => diagnostic.code === 'RULE_SET_TAG_CONFLICT'
+    && diagnostic.business?.id === 'inline' && diagnostic.path === '/businesses/0/dns'));
 });
 
 test('reports uncertainty at a matched unsupported action and still explains the missed branch', () => {
