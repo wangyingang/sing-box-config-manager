@@ -87,7 +87,7 @@ const expansion = expandTemplate({
 
 ### 加入 DNS 服务器并检查依赖
 
-`expandTemplate` 的 `userDnsServers` 接受带本地 tag 的完整 DNS 服务器定义。Compiler 按给定顺序追加到 `dns.servers`，保留模板已有的服务器顺序、`dns.final` 和 DNS 规则。规则可按 tag 复用同一服务器。即使没有规则引用，服务器也会保留在 `preview.dnsServers` 和通过校验的导出配置中。
+`expandTemplate` 的 `userDnsServers` 接受带本地 tag 的完整 DNS 服务器定义。Compiler 按给定顺序追加到 `dns.servers`，保留模板已有的服务器顺序、`dns.final` 和 DNS 规则。模板未指定服务器时，追加用户定义会显式保留 sing-box 原有的本地 DNS 默认值。规则可按 tag 复用同一服务器。即使没有规则引用，服务器也会保留在 `preview.dnsServers` 和通过校验的导出配置中。
 
 Compiler 使用展开后的服务器解析引用、出站和组成员检查 DNS 依赖。即使默认成员 A 使用 IP 建连，只要选择 B 时会形成循环，`diagnostics` 就会返回 `DNS_DEPENDENCY_CYCLE`，列出触发的组成员、依赖路径和相应字段位置，并阻止导出。修正引用后可重新展开并直接导出。检查在内存中完成，无需发起查询或运行 sing-box。
 

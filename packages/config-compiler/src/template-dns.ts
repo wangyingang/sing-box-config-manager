@@ -1,5 +1,5 @@
 import ipaddr from 'ipaddr.js';
-import { object } from './json.js';
+import { isJson, object } from './json.js';
 import type { TemplateRulePreview } from './template-expansion.js';
 import { isOutboundReferenceField } from './template-inspection.js';
 import { pointer } from './template-jsonc.js';
@@ -10,24 +10,28 @@ type Report = (diagnostic: Diagnostic) => void;
 type Dependency = {
   to: TemplateResource;
   path: string;
-  kind: 'resolve' | 'detour' | 'member';
   tag: string;
-};
+} & ({ kind: 'resolve'; subject?: string } | { kind: 'detour' | 'member' });
 
 const remoteDnsTypes = new Set(['udp', 'tcp', 'tls', 'https', 'quic', 'h3']);
 
 export function appendDnsServers(config: Obj, servers: readonly Obj[] = [], report: Report) {
-  if (!servers.length) return;
+  if (!servers.length) return false;
   if (config.dns === undefined) config.dns = {};
   if (!object(config.dns) || (config.dns.servers !== undefined && !Array.isArray(config.dns.servers))) {
     report({ severity: 'error', code: 'TEMPLATE_DNS_SERVERS_INVALID', path: object(config.dns) ? '/dns/servers' : '/dns',
       message: '追加用户 DNS 服务器需要对象形式的 dns 和数组形式的 servers' });
-    return;
+    return false;
   }
 
   const templateServers = config.dns.servers ?? [];
-  for (const [index, server] of servers.entries()) {
+  const appended = servers.map((server, index) => {
     const path = `/dns/servers/${templateServers.length + index}`;
+    if (!object(server) || !isJson(server)) {
+      report({ severity: 'error', code: 'USER_DNS_SERVER_INVALID', path, message: '用户 DNS 服务器需要可序列化的 JSON 对象' });
+      // Retain the index of later definitions in diagnostics.
+      return null;
+    }
     if (typeof server.tag !== 'string' || !server.tag.trim()) {
       report({ severity: 'error', code: 'TAG_REQUIRED', path: `${path}/tag`,
         message: '用户 DNS 服务器必须有非空的本地 tag' });
@@ -41,8 +45,24 @@ export function appendDnsServers(config: Obj, servers: readonly Obj[] = [], repo
           message: '远程 DNS 服务器使用域名且未指定出站时，需要显式选择解析该域名的 DNS 服务器' });
       }
     }
-  }
-  config.dns.servers = [...templateServers, ...structuredClone(servers)];
+    return structuredClone(server);
+  });
+  config.dns.servers = [...templateServers, ...appended];
+  return templateServers.length === 0 && (config.dns.final === undefined || config.dns.final === '');
+}
+
+export function preserveImplicitDnsDefault(config: Obj, { tags, dnsServers }: ReturnType<typeof expandOutbounds>['resources']) {
+  const dns = config.dns;
+  if (!object(dns) || !Array.isArray(dns.servers)) return;
+  // Adding a first server would replace the built-in local transport as the default.
+  let tag = 'local';
+  for (let suffix = 1; tags.has(tag); suffix++) tag = `local-${suffix}`;
+  const definition = { type: 'local', tag };
+  const path = ['dns', 'servers', dns.servers.length];
+  dns.servers.push(definition);
+  dns.final = tag;
+  tags.set(tag, [...path, 'tag']);
+  dnsServers.set(tag, { definition, path });
 }
 
 function serverIsDomain(server: Json | undefined): boolean {
@@ -84,6 +104,7 @@ export function validateDnsDependencies(
   }
 
   const graph = new Map<TemplateResource, Dependency[]>();
+  const directResolvers = new Map<TemplateResource, Dependency>();
   for (const [tag, outbound] of outbounds) {
     const dependencies: Dependency[] = [];
     graph.set(outbound, dependencies);
@@ -91,15 +112,20 @@ export function validateDnsDependencies(
     const hasDialer = isOutboundReferenceField([...path, 'detour'], definition.type, undefined, undefined);
     const ownResolver = hasDialer && resolver(definition.domain_resolver, pointer([...path, 'domain_resolver']));
     const ownServer = ownResolver && findServer(ownResolver.tag, ownResolver.path);
-    if (hasDialer && serverIsDomain(definition.server)) {
+    if (hasDialer && (definition.type === 'direct' || serverIsDomain(definition.server))) {
       // A detour can pass the domain upstream. Only an explicit local resolver resolves it on this dialer.
       const configured = ownResolver || (!definition.detour && defaultResolver) || undefined;
       const server = ownResolver ? ownServer : defaultServer;
-      if (configured && server) dependencies.push({ ...configured, to: server, kind: 'resolve' });
+      let dependency: Dependency | undefined;
+      if (configured && server) dependency = { ...configured, to: server, kind: 'resolve' };
       if (!configured && !definition.detour && dnsServers.size === 1) {
         for (const [tag, to] of dnsServers) {
-          dependencies.push({ tag, to, kind: 'resolve', path: pointer([...path, 'server']) });
+          dependency = { tag, to, kind: 'resolve', path: pointer([...path, 'server']) };
         }
+      }
+      if (dependency) {
+        if (definition.type === 'direct') directResolvers.set(outbound, dependency);
+        else dependencies.push(dependency);
       }
     }
     for (const edge of outboundDependencies.get(tag) ?? []) {
@@ -108,7 +134,7 @@ export function validateDnsDependencies(
     }
   }
   const startup = new Map<TemplateResource, Dependency[]>();
-  for (const server of dnsServers.values()) {
+  for (const [serverTag, server] of dnsServers) {
     const dependencies: Dependency[] = [];
     graph.set(server, dependencies);
     const { definition, path } = server;
@@ -126,8 +152,15 @@ export function validateDnsDependencies(
     }
     const tag = definition.detour;
     if (remote && typeof tag === 'string' && tag) {
-      const to = outbounds.get(tag);
-      if (to) dependencies.push({ tag, to, kind: 'detour', path: pointer([...path, 'detour']) });
+      let to = outbounds.get(tag);
+      if (!to) continue;
+      const directResolver = directResolvers.get(to);
+      if (!configured && serverIsDomain(definition.server) && directResolver?.kind === 'resolve') {
+        // This direct outbound only resolves a domain for this particular DNS destination.
+        to = { ...to };
+        graph.set(to, [{ ...directResolver, subject: `${serverTag} 的服务器域名` }]);
+      }
+      dependencies.push({ tag, to, kind: 'detour', path: pointer([...path, 'detour']) });
     }
   }
   visitCycles(startup, cycle => {
@@ -149,13 +182,16 @@ function reportRuntimeCycle(cycle: Step[], report: Report) {
   const pivot = cycle.findIndex(({ from, edge }) => edge.kind === 'resolve' && from.path[0] !== 'dns');
   if (pivot === -1) return;
   const ordered = [...cycle.slice(pivot), ...cycle.slice(0, pivot)];
-  const resolver = ordered[0];
+  const { from, edge: resolver } = ordered[0];
+  if (resolver.kind !== 'resolve') return;
   const choices = ordered.filter(({ edge }) => edge.kind === 'member').map(({ from, edge }) =>
     `代理组 ${resourceTag(from)} 选择成员 ${edge.tag}`);
-  const steps = ordered.map(({ edge }) => edge.kind === 'resolve' ? `查询 ${edge.tag}` : `经 ${edge.tag} 发送`);
-  const subject = resourceTag(resolver.from);
+  const steps = ordered.flatMap(({ from, edge }, index) => edge.kind === 'resolve'
+    ? [...(index === 0 ? [] : [`解析 ${edge.subject ?? resourceTag(from)}`]), `查询 ${edge.tag}`]
+    : [`经 ${edge.tag} 发送`]);
+  const subject = resolver.subject ?? resourceTag(from);
   const description = [`解析 ${subject}`, ...steps, `再次需要解析 ${subject}`].join(' → ');
-  report({ severity: 'error', code: 'DNS_DEPENDENCY_CYCLE', path: resolver.edge.path,
+  report({ severity: 'error', code: 'DNS_DEPENDENCY_CYCLE', path: resolver.path,
     message: `DNS 依赖循环${choices.length ? `（${choices.join('，')}时）` : ''}：${description}` });
 }
 

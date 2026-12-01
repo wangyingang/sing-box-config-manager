@@ -1,7 +1,7 @@
 import { compileSchema } from 'json-schema-library';
 import { findNodeAtLocation, getNodeValue, type Node } from 'jsonc-parser';
 import { object, objects } from './json.js';
-import { appendDnsServers, validateDnsDependencies } from './template-dns.js';
+import { appendDnsServers, preserveImplicitDnsDefault, validateDnsDependencies } from './template-dns.js';
 import { isTargetPlatform, type TargetPlatform } from './target-platform.js';
 import { readTemplate } from './template-inspection.js';
 import { expandOutbounds, type TemplateOutboundInputs, type TemplateOutboundPreview } from './template-outbounds.js';
@@ -151,8 +151,9 @@ export function expandTemplate({ template, platform, target, settings, userDnsSe
       ?? nodeAtPointer(parsed.root, diagnostic.path.slice(0, diagnostic.path.lastIndexOf('/')));
     diagnostics.push({ ...diagnostic, ...(node && node !== parsed.root && parsed.locate(diagnostic.path, node.offset)) });
   };
-  appendDnsServers(config, userDnsServers, report);
+  const preserveLocalDns = appendDnsServers(config, userDnsServers, report);
   const outbounds = expandOutbounds(config, parsed.value, platform, outboundInputs, report);
+  if (preserveLocalDns) preserveImplicitDnsDefault(config, outbounds.resources);
   if (settings?.logLevel !== undefined) {
     if (config.log === undefined || object(config.log)) config.log = { ...config.log, level: settings.logLevel };
     else error('TEMPLATE_LOG_INVALID', '/log', '模板的 log 必须是对象才能覆盖日志级别');

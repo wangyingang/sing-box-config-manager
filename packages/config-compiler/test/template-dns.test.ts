@@ -124,3 +124,51 @@ test('reports DNS transport startup cycles even when both addresses are IPs and 
   assert.equal(cycle?.path, '/dns/servers/2/domain_resolver');
   assert.match(cycle.message, /first → second → first/);
 });
+
+test('preserves the built-in local DNS default for a template with no declared servers', () => {
+  const expansion = expandTemplate({
+    ...input,
+    template: '// @sing-box-version 1.14\n{}',
+    userOutbounds: [],
+    userDnsServers: [{ type: 'udp', tag: 'local', server: '192.0.2.53' }],
+  });
+  const result = expansion.exportConfig();
+  assert.ok(result.ok, JSON.stringify(result.diagnostics));
+  const dns = JSON.parse(result.value.json).dns;
+  assert.deepEqual(dns.servers[0], { type: 'udp', tag: 'local', server: '192.0.2.53' });
+  assert.deepEqual(dns.servers.find((server: Obj) => server.tag === dns.final), { type: 'local', tag: dns.final });
+  assert.notEqual(dns.final, 'local');
+});
+
+test('locates a non-JSON DNS definition without rewriting the preview or throwing', () => {
+  const circular: Obj = { type: 'local', tag: 'circular' };
+  circular.invalid = circular;
+  const result = expandTemplate({
+    ...input,
+    template: '// @sing-box-version 1.14\n{}',
+    target: { version: '1.14.4', schema: { type: 'object' } },
+    userOutbounds: [],
+    userDnsServers: [
+      { type: 'udp', tag: 'non-finite', server: '192.0.2.53', server_port: NaN },
+      circular,
+      { type: 'udp', tag: 'valid', server: '192.0.2.53' },
+    ],
+  });
+  assert.equal(result.exportConfig().ok, false);
+  assert.deepEqual(result.diagnostics.filter(d => d.code === 'USER_DNS_SERVER_INVALID').map(d => d.path),
+    ['/dns/servers/0', '/dns/servers/1']);
+  assert.ok(result.preview.dnsServers.some(server => server.tag === 'valid'));
+});
+
+test('detects a DNS server hostname lookup through an explicitly configured direct detour', () => {
+  const expansion = expandTemplate({
+    ...input,
+    template: '// @sing-box-version 1.14\n{"outbounds":[{"type":"direct","tag":"local-egress","domain_resolver":"dns-ai"}]}',
+    userOutbounds: [],
+    userDnsServers: [{ type: 'https', tag: 'dns-ai', server: 'resolver.example', detour: 'local-egress' }],
+  });
+  assert.equal(expansion.exportConfig().ok, false);
+  const cycle = expansion.diagnostics.find(diagnostic => diagnostic.code === 'DNS_DEPENDENCY_CYCLE');
+  assert.equal(cycle?.path, '/outbounds/0/domain_resolver');
+  assert.match(cycle.message, /dns-ai.*查询 dns-ai.*经 local-egress 发送.*再次需要解析 dns-ai/s);
+});
