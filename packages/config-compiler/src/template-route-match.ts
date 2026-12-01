@@ -10,7 +10,7 @@ const independentFields = new Set(['inbound', 'ip_version', 'network', 'auth_use
   'source_port', 'process_name', 'process_path', 'process_path_regex', 'package_name', 'user', 'user_id']);
 
 // These match one value from the connection metadata. Contradictory conjunctions are impossible.
-const singleValueFields = new Set(['network', 'ip_version', 'port', 'source_port']);
+const singleValueFields = new Set(['network', 'ip_version', 'port', 'source_port', 'domain']);
 
 function hasConflictingValues(terms: readonly RouteMatch[]): boolean {
   const allowed = new Map<string, Set<string>>();
@@ -19,18 +19,15 @@ function hasConflictingValues(terms: readonly RouteMatch[]): boolean {
     const alternatives = term.kind === 'any' ? term.terms : [term];
     const first = alternatives[0];
     if (typeof first === 'boolean' || first.kind !== 'atom' || !singleValueFields.has(first.field)) continue;
-    const keys = new Set<string>();
-    for (const alternative of alternatives) {
-      if (typeof alternative !== 'boolean' && alternative.kind === 'atom' && alternative.field === first.field) {
-        keys.add(alternative.key);
-      }
-    }
-    if (keys.size !== alternatives.length) continue;
+    const keys = alternatives.flatMap(alternative =>
+      typeof alternative !== 'boolean' && alternative.kind === 'atom' && alternative.field === first.field ? [alternative.key] : []);
+    if (keys.length !== alternatives.length) continue;
+    const candidates = new Set(keys);
     const previous = allowed.get(first.field);
     if (previous) {
-      for (const key of previous) if (!keys.has(key)) previous.delete(key);
+      for (const key of previous) if (!candidates.has(key)) previous.delete(key);
       if (!previous.size) return true;
-    } else allowed.set(first.field, keys);
+    } else allowed.set(first.field, candidates);
   }
   return false;
 }

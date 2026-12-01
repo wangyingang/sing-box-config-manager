@@ -205,3 +205,26 @@ test('an unmatched remote set can use the implicit direct outbound when none is 
   assert.deepEqual(report.fallback, { tag: 'direct', type: 'direct' });
   assert.ok(expansion.exportConfig().ok, JSON.stringify(expansion.diagnostics));
 });
+
+test('distinct exact domains are mutually exclusive unless the rule offers another match condition', () => {
+  const custom = `// @sing-box-version 1.14
+  { "outbounds": [{ "type": "direct", "tag": "direct" }], "route": { "rules": [
+    { "type": "logical", "mode": "and", "rules": [
+        { "domain": "a.example" }, { "domain": ["b.example", "b.example"] }
+      ], "action": "reject" },
+    // @user-route-rules
+  ] } }`;
+  const input = { ...baseInput, template: custom, businesses: [{
+    id: 'call', route: { domains: [{ value: 'a.example', match: 'domain' }], action: { type: 'route', outbound: 'direct' } },
+  }] } satisfies TemplateExpansionInput;
+  const { expansion, report } = analyze(input);
+  assert.deepEqual(report.coverage, []);
+  assert.equal(report.entry, 1);
+  assert.equal(report.rules[0].onMatch, null);
+  assert.ok(expansion.exportConfig().ok, JSON.stringify(expansion.diagnostics));
+
+  const alternative = analyze({ ...input, template: custom.replace(
+    '"domain": ["b.example", "b.example"]', '"domain": "b.example", "domain_suffix": "example"') });
+  assert.deepEqual(alternative.report.rules[0].onMatch, { kind: 'reject' });
+  assert.equal(alternative.report.rules[0].onMiss, 1);
+});
