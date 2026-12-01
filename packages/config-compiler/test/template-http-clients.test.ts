@@ -127,6 +127,32 @@ test('keeps and validates user HTTP clients even when no rule set uses them', ()
     && d.message.includes('/dns/servers/0/tag') && d.line === undefined));
 });
 
+test('blocks a fixed resolver ECS subnet in both template and user HTTP clients', () => {
+  const withoutSubnet = { tag: 'downloads', domain_resolver: { server: 'resolver' }, headers: { client_subnet: 'custom-header' } };
+  const client = { ...withoutSubnet, domain_resolver: { ...withoutSubnet.domain_resolver, client_subnet: '203.0.113.0/24' } };
+  const appendToTemplate = (definition: typeof withoutSubnet) =>
+    template.replace('{ "tag": "default-client" }]', `{ "tag": "default-client" }, ${JSON.stringify(definition)}]`);
+  const options = { ...input, settings: { ecsEnabled: false }, trustedEcsSubnet: null };
+  for (const [source, candidate] of [
+    ['template', { ...options, template: appendToTemplate(client) }],
+    ['user', { ...options, userHttpClients: [client] }],
+  ] as const) {
+    const expansion = expandTemplate(candidate);
+    const diagnostic = expansion.diagnostics.find(d => d.code === 'TEMPLATE_FIXED_CLIENT_SUBNET');
+    assert.equal(diagnostic?.path, '/http_clients/2/domain_resolver/client_subnet', source);
+    assert.equal(diagnostic.severity, 'error', source);
+    assert.equal(diagnostic.line !== undefined, source === 'template', source);
+    assert.equal(expansion.exportConfig().ok, false, source);
+  }
+
+  for (const candidate of [
+    { ...options, template: appendToTemplate(withoutSubnet) },
+    { ...options, userHttpClients: [withoutSubnet] },
+  ]) {
+    assert.deepEqual(exported(candidate).http_clients.at(-1), withoutSubnet);
+  }
+});
+
 test('a generated declaration can use a newly added client, and dormant selections are ignored', () => {
   const generated = template
     .replace('  "http_clients": [{ "tag": "template-client" }, { "tag": "default-client" }],\n', '')

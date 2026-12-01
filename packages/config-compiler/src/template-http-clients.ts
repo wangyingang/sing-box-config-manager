@@ -48,6 +48,14 @@ export function validateHttpClients(
   }
 
   function validateDefinition(client: Obj, path: string) {
+    for (const [key, options] of Object.entries(client)) {
+      if (key.toLowerCase() !== 'domain_resolver' || !object(options)) continue;
+      for (const field of Object.keys(options)) {
+        if (field.toLowerCase() !== 'client_subnet') continue;
+        report({ severity: 'error', code: 'TEMPLATE_FIXED_CLIENT_SUBNET', path: `${path}/${key}/${field}`,
+          message: 'HTTP 客户端不能固定 client_subnet，ECS 网段只能由本次请求提供' });
+      }
+    }
     const resolver = client.domain_resolver;
     const server = object(resolver) ? resolver.server : resolver;
     if (server !== undefined && server !== '') {
