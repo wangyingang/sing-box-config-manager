@@ -13,6 +13,12 @@
 
 业务编辑只需选匹配条件与 Route 或 DNS 动作。对使用 DNS 服务器的业务，用户可明确勾选移除请求自带的 ECS，Compiler 才为这一条规则写入 `remove_client_subnet: true`。远程规则集的下载客户端属于该规则集声明，多项业务共享同一声明，业务编辑界面无需用户重复指定 `http_client`。
 
+### Settings 与 Compiler 共用的目标平台
+
+按已确认的接口约定，Settings 保存的目标平台、管理员为预设选择的适用平台、模板标记和 Compiler 的生成入口共用 `windows`、`macos-standalone`、`macos-appstore`、`ios`、`android` 五个值。Web App 实现 Settings 时使用 Compiler 包公开的平台值和类型，自行决定界面显示名称。Compiler 判断模板规则和预设是否适用，Web App 展示结果和诊断。[模板指南中的平台参数取值](../../packages/config-compiler/docs/template-authoring.md#平台参数取值)
+
+验收时，用户选择“Windows”并保存草稿，重新打开仍显示“Windows”，预览和导出均传入 `windows`。改选“Android”后，两次调用均传入 `android`，此时预览能看到模板中标有 `// @platforms android` 的规则。若切回 Windows 时已有用户选用的 Android 预设，界面在原业务位置显示 Compiler 返回的不兼容提示，由用户决定是否停用。[Compiler 公开平台取值](https://github.com/wangyingang/sing-box-config-manager/issues/188) · [平台过滤与预设诊断](https://github.com/wangyingang/sing-box-config-manager/issues/191)
+
 ## 谁能取得哪一份配置
 
 | 操作 | 使用哪份内容 | 用户和设备看到的结果 |
