@@ -114,6 +114,8 @@ export function parseTemplateJsonc(text: string) {
           }
           pending.push(value);
         }
+      } else if (node.type === 'number' && !Number.isFinite(node.value)) {
+        error('TEMPLATE_JSONC_INVALID', pointer(getNodePath(node)), node.offset, '数值超出 JSON 可表示范围');
       }
     }
     diagnostics.sort((a, b) => a.line - b.line || a.column - b.column);

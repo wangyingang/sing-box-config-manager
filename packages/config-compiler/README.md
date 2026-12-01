@@ -32,13 +32,36 @@ if (result.ok) {
 }
 ```
 
-- `platforms` 为 `null` 时，模板适用于任意目标平台。平台声明接受以空白或逗号分隔的平台 ID。
+- `platforms` 为 `null` 时，模板适用于任意目标平台。两个平台标记都接受以空白或逗号分隔的公开平台 ID，拼写错误会定位到相应标记行。
 - `proxyGroups` 列出模板的 `selector`、`urltest` 及成员追加权限。`inlineRuleSets` 列出开放填写的内联集合和 `domain` 或 `ip` 用途。
 - `dnsRules` 和 `routeRules` 为 `null` 时，该规则数组未开放业务插入。开放时，`index` 是标记前已有的模板规则数。
 - `requiredOutbounds` 按字段值归并待填项。每处引用有字段位置及适用平台，取文件头和所在 Route 规则适用范围的交集。`null` 表示没有平台限制，空数组表示该引用在声明范围内不会生效。
 - `platformRestrictions` 列出规则和规则集上的平台声明，`ecsRules` 给出成对标记的 DNS 规则位置。
 
 标记采用独占一行的 `//` 注释。位置包含 JSON Pointer 和从 1 开始的行列，重复字段或标记的诊断还包含首次位置 `first`。读取只需要 JSONC 原文，可离线执行。标记位置和语义见[模板作者开放什么](../../docs/architecture/config-compiler-redesign-stage-2.md#模板作者开放什么)。
+
+## 预览并导出 JSONC 模板
+
+包导出的 `TARGET_PLATFORMS` 提供 `windows`、`macos-standalone`、`macos-appstore`、`ios` 和 `android`。调用方可用 `TargetPlatform` 标记选择值，也可把 `inspectTemplate` 返回的平台值直接交给 `expandTemplate`。
+
+```ts
+import { expandTemplate } from '@sing-box-config-manager/config-compiler';
+
+const expansion = expandTemplate({
+  template: jsonc,
+  platform: 'windows',
+  settings: { logLevel: 'info' },
+  target: { version: '1.14.4', schema: schemaDocument },
+});
+const { dns, route } = expansion.preview;
+const result = expansion.exportConfig();
+// result.ok 时读取 result.value.json 和 result.value.version。
+```
+
+- `target` 由调用方提供完整版本号和对应的、引用齐全的 JSON Schema（Draft 2020-12）对象。Compiler 校对模板的 major.minor 版本线，可使用预发布版本，校验在内存中完成。
+- `preview.dns` 和 `preview.route` 按最终顺序提供固定规则的匹配条件、动作和原文位置。目标 Schema 中的 sing-box 动作定义也用于识别各动作的参数。一次展开可直接导出。修改输入后重新调用 `expandTemplate`。
+- `settings.logLevel` 有值时只覆盖 `log.level`。省略该值时跟随模板默认值。配置中的设备证书路径保留原样。
+- 校验错误阻止导出。Schema 诊断的 `path` 指向候选 JSON，存在原文对应位置时同时提供行列。
 
 ## 从配置选择到完整配置
 
@@ -340,7 +363,7 @@ SING_BOX_TEST_BINARY=/absolute/path/to/sing-box pnpm test:integration
 
 也可从仓库根使用 `pnpm --filter @sing-box-config-manager/config-compiler <命令>`。本模块的 check 包含类型检查、常规测试和构建；跨包 smoke check 由根 `pnpm check` 执行。
 
-Schema 校验代码从固定 Schema 在构建或测试前生成，运行时不使用 `new Function`。构建脚本以模块路径定位文件，也可以从根目录直接调用：
+Recipe 入口的固定 Schema 校验代码在构建或测试前生成。JSONC 入口在内存中解释调用方提供的 Schema。两个入口运行时均无需 `new Function`。构建脚本以模块路径定位文件，也可以从根目录直接调用：
 
 ```sh
 node packages/config-compiler/scripts/build-validator.mjs
