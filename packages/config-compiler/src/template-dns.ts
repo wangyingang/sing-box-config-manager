@@ -7,11 +7,9 @@ import type { expandOutbounds, TemplateResource } from './template-outbounds.js'
 import type { Diagnostic, Json, Obj } from './types.js';
 
 type Report = (diagnostic: Diagnostic) => void;
-type Dependency = {
-  to: TemplateResource;
-  path: string;
-  tag: string;
-} & ({ kind: 'resolve'; subject?: string } | { kind: 'detour' | 'member' });
+type DependencyTarget = { to: TemplateResource; path: string; tag: string };
+type ResolveDependency = DependencyTarget & { kind: 'resolve'; subject?: string };
+type Dependency = ResolveDependency | (DependencyTarget & { kind: 'detour' | 'member' });
 
 const remoteDnsTypes = new Set(['udp', 'tcp', 'tls', 'https', 'quic', 'h3']);
 
@@ -104,7 +102,7 @@ export function validateDnsDependencies(
   }
 
   const graph = new Map<TemplateResource, Dependency[]>();
-  const directResolvers = new Map<TemplateResource, Dependency>();
+  const directResolvers = new Map<TemplateResource, ResolveDependency>();
   for (const [tag, outbound] of outbounds) {
     const dependencies: Dependency[] = [];
     graph.set(outbound, dependencies);
@@ -116,7 +114,7 @@ export function validateDnsDependencies(
       // A detour can pass the domain upstream. Only an explicit local resolver resolves it on this dialer.
       const configured = ownResolver || (!definition.detour && defaultResolver) || undefined;
       const server = ownResolver ? ownServer : defaultServer;
-      let dependency: Dependency | undefined;
+      let dependency: ResolveDependency | undefined;
       if (configured && server) dependency = { ...configured, to: server, kind: 'resolve' };
       if (!configured && !definition.detour && dnsServers.size === 1) {
         for (const [tag, to] of dnsServers) {
@@ -152,14 +150,11 @@ export function validateDnsDependencies(
     }
     const tag = definition.detour;
     if (remote && typeof tag === 'string' && tag) {
-      let to = outbounds.get(tag);
-      if (!to) continue;
-      const directResolver = directResolvers.get(to);
-      if (!configured && serverIsDomain(definition.server) && directResolver?.kind === 'resolve') {
-        // This direct outbound only resolves a domain for this particular DNS destination.
-        to = { ...to };
-        graph.set(to, [{ ...directResolver, subject: `${serverTag} 的服务器域名` }]);
-      }
+      const outbound = outbounds.get(tag);
+      if (!outbound) continue;
+      const to = !configured && serverIsDomain(definition.server)
+        ? forwardDnsDomain(outbound, `${serverTag} 的服务器域名`, graph, directResolvers)
+        : outbound;
       dependencies.push({ tag, to, kind: 'detour', path: pointer([...path, 'detour']) });
     }
   }
@@ -169,6 +164,30 @@ export function validateDnsDependencies(
       message: `DNS 服务器启动依赖循环：${path}` });
   });
   visitCycles(graph, cycle => reportRuntimeCycle(cycle, report));
+}
+
+function forwardDnsDomain(
+  outbound: TemplateResource, subject: string, graph: Map<TemplateResource, Dependency[]>,
+  directResolvers: Map<TemplateResource, ResolveDependency>,
+) {
+  // Groups forward the destination unchanged. Only a direct member needs its DNS hostname;
+  // a proxy dials its own server, so its existing dependencies already apply.
+  const forwarded = new Map<TemplateResource, TemplateResource>();
+  function forward(resource: TemplateResource): TemplateResource {
+    const previous = forwarded.get(resource);
+    if (previous) return previous;
+    const resolve = directResolvers.get(resource);
+    const members = graph.get(resource)?.filter(edge => edge.kind === 'member') ?? [];
+    if (!resolve && !members.length) return resource;
+
+    const destination = { ...resource };
+    forwarded.set(resource, destination);
+    graph.set(destination, resolve
+      ? [{ ...resolve, subject }]
+      : members.map(edge => ({ ...edge, to: forward(edge.to) })));
+    return destination;
+  }
+  return forward(outbound);
 }
 
 function resourceTag({ definition, path }: TemplateResource) {
@@ -184,8 +203,16 @@ function reportRuntimeCycle(cycle: Step[], report: Report) {
   const ordered = [...cycle.slice(pivot), ...cycle.slice(0, pivot)];
   const { from, edge: resolver } = ordered[0];
   if (resolver.kind !== 'resolve') return;
-  const choices = ordered.filter(({ edge }) => edge.kind === 'member').map(({ from, edge }) =>
-    `代理组 ${resourceTag(from)} 选择成员 ${edge.tag}`);
+  const selections = new Map<string, string>();
+  for (const { from, edge } of ordered) {
+    if (edge.kind !== 'member') continue;
+    const group = String(resourceTag(from));
+    const member = selections.get(group);
+    // A group's destination-specific copies must choose the same member on a cycle.
+    if (member !== undefined && member !== edge.tag) return;
+    selections.set(group, edge.tag);
+  }
+  const choices = [...selections].map(([group, member]) => `代理组 ${group} 选择成员 ${member}`);
   const steps = ordered.flatMap(({ from, edge }, index) => edge.kind === 'resolve'
     ? [...(index === 0 ? [] : [`解析 ${edge.subject ?? resourceTag(from)}`]), `查询 ${edge.tag}`]
     : [`经 ${edge.tag} 发送`]);

@@ -172,3 +172,33 @@ test('detects a DNS server hostname lookup through an explicitly configured dire
   assert.equal(cycle?.path, '/outbounds/0/domain_resolver');
   assert.match(cycle.message, /dns-ai.*查询 dns-ai.*经 local-egress 发送.*再次需要解析 dns-ai/s);
 });
+
+test('carries a DNS destination hostname through nested groups to a direct member', () => {
+  const userDnsServers = [{ type: 'https', tag: 'dns-ai', server: 'resolver.example', detour: 'egress' }];
+  const grouped = {
+    ...input,
+    template: `// @sing-box-version 1.14
+{
+  "dns": { "servers": [{ "type": "local", "tag": "dns-local" }] },
+  "outbounds": [{ "type": "direct", "tag": "local-egress", "domain_resolver": "dns-ai" }]
+}`,
+    userOutbounds: [
+      { type: 'socks', tag: 'A', server: '192.0.2.7', server_port: 1080 },
+      { type: 'selector', tag: 'egress', default: 'A', outbounds: ['A', 'nested'] },
+      { type: 'urltest', tag: 'nested', outbounds: ['A', 'local-egress'] },
+    ] as Obj[],
+    userDnsServers,
+  };
+  const expansion = expandTemplate(grouped);
+  const cycle = expansion.diagnostics.find(diagnostic => diagnostic.code === 'DNS_DEPENDENCY_CYCLE');
+  assert.equal(cycle?.path, '/outbounds/0/domain_resolver');
+  assert.match(cycle.message, /egress 选择成员 nested.*nested 选择成员 local-egress/);
+  assert.match(cycle.message, /查询 dns-ai → 经 egress 发送 → 经 nested 发送 → 经 local-egress 发送/);
+  assert.equal(expansion.exportConfig().ok, false);
+
+  const fixed = expandTemplate({
+    ...grouped,
+    userDnsServers: [{ ...userDnsServers[0], domain_resolver: 'dns-local' }],
+  });
+  assert.ok(fixed.exportConfig().ok, JSON.stringify(fixed.diagnostics));
+});
