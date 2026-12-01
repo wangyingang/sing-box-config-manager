@@ -96,6 +96,7 @@ export function validateDnsDependencies(
   const defaultResolver = resolver(route.default_domain_resolver, '/route/default_domain_resolver');
   const defaultServer = defaultResolver && findServer(defaultResolver.tag, defaultResolver.path);
   for (const { action, source } of [...preview.dns, ...preview.route]) {
+    if (source.kind !== 'template') continue;
     const dnsRule = source.location.path.startsWith('/dns/');
     const referencesServer = dnsRule ? action.action === 'route' || action.action === 'evaluate' : action.action === 'resolve';
     if (referencesServer && typeof action.server === 'string' && action.server) {

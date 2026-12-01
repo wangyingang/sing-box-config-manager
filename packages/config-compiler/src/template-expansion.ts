@@ -1,8 +1,10 @@
+import ipaddr from 'ipaddr.js';
 import { compileSchema } from 'json-schema-library';
-import { findNodeAtLocation, getNodeValue, type Node } from 'jsonc-parser';
+import { findNodeAtLocation, getNodePath, getNodeValue, type Node } from 'jsonc-parser';
 import { object, objects } from './json.js';
 import { appendDnsServers, preserveImplicitDnsDefault, validateDnsDependencies } from './template-dns.js';
 import { isTargetPlatform, type TargetPlatform } from './target-platform.js';
+import { expandBusinessRules, type TemplateBusiness, type TemplateBusinessRuleSource } from './template-businesses.js';
 import { readTemplate } from './template-inspection.js';
 import { expandOutbounds, type TemplateOutboundInputs, type TemplateOutboundPreview } from './template-outbounds.js';
 import { pointer, type TemplateLocation } from './template-jsonc.js';
@@ -13,8 +15,16 @@ export interface TemplateExpansionInput extends TemplateOutboundInputs {
   platform: TargetPlatform;
   /** A full version and its corresponding, self-contained JSON Schema. */
   target: { version: string; schema: unknown };
-  /** Omit logLevel to follow the template, including future changes to its default. */
-  settings?: { logLevel?: string };
+  settings?: {
+    /** Omit to follow the template, including future changes to its default. */
+    logLevel?: string;
+    /** Enable the optional ECS second query for requests with a trusted subnet. */
+    ecsEnabled?: boolean;
+  };
+  /** This request's caller-verified Chinese public IPv4 /24, or null if unavailable. */
+  trustedEcsSubnet?: string | null;
+  /** The caller's business order is shared by DNS and Route. */
+  businesses?: readonly TemplateBusiness[];
   /** Complete native DNS server definitions, in the caller's order. */
   userDnsServers?: readonly Obj[];
 }
@@ -23,6 +33,7 @@ export interface TemplateExpansionDiagnostic extends Diagnostic {
   line?: number;
   column?: number;
   first?: TemplateLocation;
+  business?: TemplateBusinessRuleSource;
 }
 
 export type TemplateExportResult =
@@ -42,7 +53,7 @@ export interface TemplateExpansion {
 export interface TemplateRulePreview {
   conditions: Obj;
   action: Obj;
-  source: { kind: 'template'; location: TemplateLocation };
+  source: { kind: 'template'; location: TemplateLocation } | TemplateBusinessRuleSource;
 }
 
 const actionFields = {
@@ -70,6 +81,36 @@ function versionLine(version: string): string | undefined {
   if (match && match[0] === version && !match[3]?.split('.').some(part => /^0\d+$/.test(part))) {
     return `${match[1]}.${match[2]}`;
   }
+}
+
+function isIPv4Network24(subnet: string): boolean {
+  return typeof subnet === 'string' && subnet.endsWith('.0/24')
+    && ipaddr.IPv4.isValidFourPartDecimal(subnet.slice(0, -3));
+}
+
+function dnsRuleOption(rule: Node, name: string): Node | undefined {
+  if (rule.type !== 'object') return;
+  // The native JSON decoder also accepts case variants when the caller's Schema allows them.
+  let value: Node | undefined;
+  for (const property of rule.children ?? []) {
+    const [key, field] = property.children ?? [];
+    if (key?.value.toLowerCase() === name) value = field;
+  }
+  return value;
+}
+
+function dnsResponseReferences(rule: Node, response: string | true): Node[] {
+  const action = dnsRuleOption(rule, 'action');
+  if (dnsRuleOption(rule, 'type')?.value === 'logical') {
+    const children = dnsRuleOption(rule, 'rules')?.children ?? [];
+    const references = children.flatMap(child => dnsResponseReferences(child, response));
+    if (response === true && action?.value === 'respond') references.push(action);
+    return references;
+  }
+  const match = dnsRuleOption(rule, 'match_response');
+  if (match?.value === response) return [match];
+  if (response === true && action?.value === 'respond' && !(match?.type === 'string' && match.value)) return [action];
+  return [];
 }
 
 function nativeActionProperties(schema: unknown, section: 'dns' | 'route', action: Json): Obj | undefined {
@@ -104,12 +145,15 @@ function previewRule(rule: Obj, section: 'dns' | 'route', location: TemplateLoca
 
 function locateSchemaError(
   path: string, root: Node, preview: Record<'dns' | 'route', TemplateRulePreview[]>,
-): Node | undefined {
-  const templatePath = path.replace(/^\/(dns|route)\/rules\/(\d+)(?=\/|$)/, (match, section: 'dns' | 'route', index) =>
-    preview[section][Number(index)]?.source.location.path ?? match);
+): { node?: Node; source?: TemplateBusinessRuleSource } {
+  const rulePath = /^\/(dns|route)\/rules\/(\d+)(?=\/|$)/.exec(path);
+  const source = rulePath && preview[rulePath[1] === 'dns' ? 'dns' : 'route'][Number(rulePath[2])]?.source;
+  if (source && source.kind === 'business') return { source };
+  const templatePath = rulePath && source
+    ? source.location.path + path.slice(rulePath[0].length) : path;
   const resource = /^\/(?:outbounds|dns\/servers)\/\d+(?=\/|$)/.exec(templatePath);
-  if (resource && !nodeAtPointer(root, resource[0])) return;
-  return nodeAtPointer(root, templatePath, true);
+  if (resource && !nodeAtPointer(root, resource[0])) return {};
+  return { node: nodeAtPointer(root, templatePath, true) };
 }
 
 function nodeAtPointer(root: Node, path: string, nearest = false): Node | undefined {
@@ -125,7 +169,9 @@ function nodeAtPointer(root: Node, path: string, nearest = false): Node | undefi
 }
 
 /** Expand once for ordered rule preview and repeatable, validated JSON export. */
-export function expandTemplate({ template, platform, target, settings, userDnsServers, ...outboundInputs }: TemplateExpansionInput): TemplateExpansion {
+export function expandTemplate({
+  template, platform, target, settings, trustedEcsSubnet, businesses = [], userDnsServers, ...outboundInputs
+}: TemplateExpansionInput): TemplateExpansion {
   const parsed = readTemplate(template);
   const diagnostics: TemplateExpansionDiagnostic[] = parsed.diagnostics;
   const error = (code: string, path: string, message: string) => diagnostics.push({ severity: 'error', code, path, message });
@@ -146,33 +192,94 @@ export function expandTemplate({ template, platform, target, settings, userDnsSe
     error('TEMPLATE_PLATFORM_UNSUPPORTED', '/platform', `模板不适用于目标平台 ${platform}`);
   }
   const config = getNodeValue(parsed.root) as Obj;
+  if (settings?.logLevel !== undefined) {
+    if (config.log === undefined || object(config.log)) config.log = { ...config.log, level: settings.logLevel };
+    else error('TEMPLATE_LOG_INVALID', '/log', '模板的 log 必须是对象才能覆盖日志级别');
+  }
+
+  const inactiveRules = new Set(parsed.value.platformRestrictions
+    .filter(({ platforms }) => !platforms.includes(platform)).map(({ location }) => location.path));
+  const ecsRules = parsed.value.ecsRules;
+  let ecsSubnet: string | undefined;
+  let removedEvaluate: Node | undefined;
+  if (ecsRules) {
+    const evaluatePath = ecsRules.evaluate.path;
+    const respondPath = ecsRules.respond.path;
+    if (settings?.ecsEnabled === true && trustedEcsSubnet != null
+      && !inactiveRules.has(evaluatePath) && !inactiveRules.has(respondPath)) {
+      if (isIPv4Network24(trustedEcsSubnet)) ecsSubnet = trustedEcsSubnet;
+      else error('TEMPLATE_ECS_SUBNET_INVALID', '/trustedEcsSubnet', '需要 IPv4 /24 的网络地址');
+    }
+    if (ecsSubnet === undefined) {
+      inactiveRules.add(evaluatePath);
+      inactiveRules.add(respondPath);
+      removedEvaluate = nodeAtPointer(parsed.root, evaluatePath);
+    }
+  }
   const report = (diagnostic: Diagnostic) => {
     const node = nodeAtPointer(parsed.root, diagnostic.path)
       ?? nodeAtPointer(parsed.root, diagnostic.path.slice(0, diagnostic.path.lastIndexOf('/')));
     diagnostics.push({ ...diagnostic, ...(node && node !== parsed.root && parsed.locate(diagnostic.path, node.offset)) });
   };
   const preserveLocalDns = appendDnsServers(config, userDnsServers, report);
-  const outbounds = expandOutbounds(config, parsed.value, platform, outboundInputs, report);
+  const outbounds = expandOutbounds(config, parsed.value, { platform, inactiveRules }, outboundInputs, report);
   if (preserveLocalDns) preserveImplicitDnsDefault(config, outbounds.resources);
-  if (settings?.logLevel !== undefined) {
-    if (config.log === undefined || object(config.log)) config.log = { ...config.log, level: settings.logLevel };
-    else error('TEMPLATE_LOG_INVALID', '/log', '模板的 log 必须是对象才能覆盖日志级别');
-  }
+  const businessTargets = { dns: new Set(outbounds.resources.dnsServers.keys()), route: outbounds.businessOutboundTags };
 
-  const platformRestrictions = new Map(parsed.value.platformRestrictions.map(({ location, platforms }) => [location.path, platforms]));
+  // Only check references that could lose their preceding evaluate due to ECS filtering.
+  const removedTag = removedEvaluate && dnsRuleOption(removedEvaluate, 'tag')?.value;
+  const removedResponse = typeof removedTag === 'string' && removedTag ? removedTag : true;
+  let hasReplacementResponse = false;
   for (const section of ['dns', 'route'] as const) {
     const options = config[section];
-    const rules = findNodeAtLocation(parsed.root, [section, 'rules'])?.children;
-    if (!object(options) || !Array.isArray(options.rules) || !rules) continue;
-    options.rules = options.rules.filter((rule, index) => {
+    const nodes = findNodeAtLocation(parsed.root, [section, 'rules'])?.children;
+    const insertion = section === 'dns' ? parsed.value.dnsRules : parsed.value.routeRules;
+    const businessRules = expandBusinessRules(section, businesses, insertion, businessTargets[section], diagnostic => {
+      const location = diagnostic.business.insertion;
+      diagnostics.push({ ...location, ...diagnostic });
+    });
+    const output: Json[] = [];
+    function insertBusinesses() {
+      for (const rule of businessRules) {
+        preview[section].push(rule);
+        output.push(structuredClone({ ...rule.conditions, ...rule.action }));
+      }
+    }
+    if (!object(options) || !Array.isArray(options.rules) || !nodes) {
+      preview[section].push(...businessRules);
+      continue;
+    }
+    for (const [index, rule] of options.rules.entries()) {
+      if (index === insertion?.index) insertBusinesses();
       const path = `/${section}/rules/${index}`;
-      const platforms = platformRestrictions.get(path);
-      if (platforms && !platforms.includes(platform)) return false;
-      const location = parsed.locate(path, rules[index].offset);
+      if (inactiveRules.has(path)) continue;
+      const node = nodes[index];
+      if (section === 'dns' && removedEvaluate && !hasReplacementResponse && object(rule)) {
+        if (node.offset > removedEvaluate.offset) {
+          for (const reference of dnsResponseReferences(node, removedResponse)) {
+            diagnostics.push({ severity: 'error', code: 'TEMPLATE_ECS_RESPONSE_REMOVED',
+              ...parsed.locate(pointer(getNodePath(reference)), reference.offset), message: '此规则引用的 ECS 二次响应已随查询移除' });
+          }
+        }
+        hasReplacementResponse = dnsRuleOption(node, 'action')?.value === 'evaluate'
+          && (dnsRuleOption(node, 'tag')?.value || true) === removedResponse;
+      }
+      if (ecsSubnet !== undefined && path === ecsRules?.evaluate.path && object(rule)) {
+        rule.client_subnet = ecsSubnet;
+        // sing-box rejects a rule that sets a subnet and also asks to remove it.
+        for (const field of Object.keys(rule)) {
+          if (field.toLowerCase() === 'remove_client_subnet' && rule[field] === true) delete rule[field];
+        }
+      }
+      const location = parsed.locate(path, node.offset);
       preview[section].push(object(rule) ? previewRule(rule, section, location, target.schema)
         : { conditions: {}, action: {}, source: { kind: 'template', location } });
-      return true;
-    });
+      output.push(rule);
+    }
+    if (insertion?.index === options.rules.length) insertBusinesses();
+    // With a closed section, show unapplied businesses after all fixed rules.
+    if (!insertion) preview[section].push(...businessRules);
+    options.rules = output;
   }
 
   validateDnsDependencies(config, outbounds, preview, report);
@@ -187,9 +294,10 @@ export function expandTemplate({ template, platform, target, settings, userDnsSe
       for (const issue of validator.validate(config).errors) {
         const missingKey = issue.code === 'required-property-error' ? issue.data.key : undefined;
         const path = issue.data.pointer.replace(/^#/, '') + (typeof missingKey === 'string' ? pointer([missingKey]) : '');
-        const node = locateSchemaError(path, parsed.root, preview);
+        const { node, source } = locateSchemaError(path, parsed.root, preview);
+        const location = node ? parsed.locate(path, node.offset) : source?.insertion;
         // Library messages can contain input values, including credentials.
-        diagnostics.push({ severity: 'error', code: 'SCHEMA_INVALID', path, ...(node && parsed.locate(path, node.offset)),
+        diagnostics.push({ ...location, severity: 'error', code: 'SCHEMA_INVALID', path, ...(source && { business: source }),
           message: `${issue.code}: 不符合目标 Schema 的约束` });
       }
     } catch {
@@ -200,7 +308,8 @@ export function expandTemplate({ template, platform, target, settings, userDnsSe
   const allowed = !diagnostics.some(diagnostic => diagnostic.severity === 'error');
   const version = target.version;
   return {
-    preview: { ...preview, ...outbounds.preview, dnsServers: structuredClone(objects(object(config.dns) ? config.dns.servers : undefined)) },
+    preview: { ...preview, ...outbounds.preview,
+      dnsServers: structuredClone(objects(object(config.dns) ? config.dns.servers : undefined)) },
     diagnostics,
     exportConfig: () => allowed ? { ok: true, value: { json: JSON.stringify(config), version }, diagnostics } : { ok: false, diagnostics },
   };

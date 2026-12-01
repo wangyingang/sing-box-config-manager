@@ -59,7 +59,7 @@ const result = expansion.exportConfig();
 ```
 
 - `target` 由调用方提供完整版本号和对应的、引用齐全的 JSON Schema（Draft 2020-12）对象。Compiler 校对模板的 major.minor 版本线，可使用预发布版本，校验在内存中完成。
-- `preview.dns` 和 `preview.route` 按最终顺序提供固定规则的匹配条件、动作和原文位置。目标 Schema 中的 sing-box 动作定义也用于识别各动作的参数。一次展开可直接导出。修改输入后重新调用 `expandTemplate`。
+- `preview.dns` 和 `preview.route` 按展开顺序提供规则的匹配条件、动作和来源。目标 Schema 中的 sing-box 动作定义也用于识别模板规则的动作参数。一次展开可直接导出。修改输入后重新调用 `expandTemplate`。
 - `settings.logLevel` 有值时只覆盖 `log.level`。省略该值时跟随模板默认值。配置中的设备证书路径保留原样。
 - 校验错误阻止导出。Schema 诊断的 `path` 指向候选 JSON，存在原文对应位置时同时提供行列。
 
@@ -90,6 +90,37 @@ const expansion = expandTemplate({
 `expandTemplate` 的 `userDnsServers` 接受带本地 tag 的完整 DNS 服务器定义。Compiler 按给定顺序追加到 `dns.servers`，保留模板已有的服务器顺序、`dns.final` 和 DNS 规则。模板未指定服务器时，追加用户定义会显式保留 sing-box 原有的本地 DNS 默认值。规则可按 tag 复用同一服务器。即使没有规则引用，服务器也会保留在 `preview.dnsServers` 和通过校验的导出配置中。
 
 Compiler 使用展开后的服务器解析引用、出站和组成员检查 DNS 依赖。即使默认成员 A 使用 IP 建连，只要选择 B 时会形成循环，`diagnostics` 就会返回 `DNS_DEPENDENCY_CYCLE`，列出触发的组成员、依赖路径和相应字段位置，并阻止导出。修正引用后可重新展开并直接导出。检查在内存中完成，无需发起查询或运行 sing-box。
+### 按业务顺序插入 DNS 和 Route
+
+模板可以分别在 `dns.rules` 和 `route.rules` 中标记 `@user-dns-rules` 和 `@user-route-rules`。通过 `expandTemplate` 的 `businesses` 传入有序的 `TemplateBusiness[]`。例如，模板提供 `dns-proxy`，本次出站包含 `jms-s1` 时，可以传入：
+
+```ts
+import type { TemplateBusiness } from '@sing-box-config-manager/config-compiler';
+
+const businesses: TemplateBusiness[] = [{
+  id: 'github',
+  dns: {
+    domains: [{ value: 'github.com' }],
+    action: { type: 'route', server: 'dns-proxy' },
+  },
+  route: {
+    domains: [{ value: 'github.com' }],
+    action: { type: 'route', outbound: 'jms-s1' },
+  },
+}];
+```
+
+- 每项业务提供一个 `route`，可选填 `dns`。将 `enabled` 设为 `false` 会跳过整项业务。两侧分别填写至少一个匹配条件。评估到达该业务规则时，任一条件命中即可应用该侧动作。域名的 `match` 支持 `domain`、`domain_suffix`（默认）和使用 RE2 语法的 `domain_regex`。Route 的 `destinationIPs` 接受 IPv4、IPv6 和 CIDR。
+- Route 的 `outbound` 选择实际节点、代理组或模板直连出站的 tag。DNS 的 `server` 选择实际 DNS 服务器的 tag。两侧都可用 `{ type: 'reject' }`。
+- 业务规则的 `source` 提供 `id`、输入 `path` 和存在时的模板标记位置 `insertion`。错误诊断通过 `business` 提供同一来源。没有插入标记时，对应业务显示在该侧固定规则之后并阻止导出。其余错误业务保留在标记处，修正输入后可重新展开并直接导出。
+
+### 按本次请求生成 ECS 二次查询
+
+- 在 `expandTemplate` 的 `settings.ecsEnabled` 传入用户的开关，在 `trustedEcsSubnet` 传入本次已核验的中国公网 IPv4 `/24` 网络地址。查不到可信网段时传 `null`。调用方负责核验请求来源、地址是否为公网及其归属。
+- ECS 已启用、网段可用且两条 `@with-ecs` 规则均适用于目标平台时，预览和导出保留整对规则。Compiler 只在二次 `evaluate` 上写入 `client_subnet`，同时移除该规则上与之冲突的 `remove_client_subnet: true`。
+- ECS 关闭、网段缺失或配对规则不适用于目标平台时，预览和导出省略整对规则。保留模板的首次查询、响应和回退，也保留其余规则原有的 `remove_client_subnet` 选择。
+- DNS 业务指定服务器时，可在 `businesses[].dns.action` 设置 `removeClientSubnet: true` 移除请求自带的 ECS。省略或设为 `false` 时，预览和导出省略 `remove_client_subnet`。这个选择独立于本次是否生成 ECS 二次查询。
+- `inspectTemplate` 会报告固定 ECS 网段的字段路径和行列。用户出站和新增 DNS 服务器也不能通过域名解析设置提供固定网段。移除二次查询后，其他保留规则若仍引用已移除的响应，Compiler 会在引用位置报告错误并阻止导出。标记和查询顺序参见[模板作者指南](docs/template-authoring.md#ecs-的两条标记怎样配合)。
 
 ## 从配置选择到完整配置
 

@@ -245,3 +245,61 @@ test('identifies when a proxy forwards its server hostname to a direct detour fo
   });
   assert.ok(fixed.exportConfig().ok, JSON.stringify(fixed.diagnostics));
 });
+
+test('two ordered businesses can share an added DNS server and choose ECS removal independently', () => {
+  const expanded = expandTemplate({
+    ...input,
+    template: `// @sing-box-version 1.14
+{
+  "dns": {
+    "servers": [{ "type": "local", "tag": "dns-local" }],
+    "rules": [
+      // @user-dns-rules
+      { "action": "predefined", "rcode": "SERVFAIL" }
+    ]
+  },
+  "route": {
+    "rules": [
+      // @user-route-rules
+    ]
+  }
+}`,
+    userOutbounds: input.userOutbounds.map(outbound => outbound.tag === 'B'
+      ? { ...outbound, domain_resolver: 'dns-local' } : outbound),
+    businesses: ['first', 'second'].map((id, index) => ({
+      id,
+      dns: { domains: [{ value: `${id}.example` }], action: { type: 'route', server: 'dns-ai', removeClientSubnet: index === 0 } },
+      route: { domains: [{ value: `${id}.example` }], action: { type: 'route', outbound: 'A' } },
+    })),
+  });
+  const result = expanded.exportConfig();
+  assert.ok(result.ok, JSON.stringify(result.diagnostics));
+  assert.deepEqual(JSON.parse(result.value.json).dns.rules, [
+    { domain_suffix: ['first.example'], action: 'route', server: 'dns-ai', remove_client_subnet: true },
+    { domain_suffix: ['second.example'], action: 'route', server: 'dns-ai' },
+    { action: 'predefined', rcode: 'SERVFAIL' },
+  ]);
+  assert.deepEqual(expanded.preview.dns.slice(0, 2).map(({ source }) => source.kind === 'business' && source.id), ['first', 'second']);
+});
+
+test('preserves DNS transport headers and rejects a fixed ECS subnet in an added DNS resolver', () => {
+  const userDnsServer = {
+    type: 'https', tag: 'private-dns', server: 'resolver.example', headers: { client_subnet: 'header-value' },
+  };
+  const options = {
+    ...input,
+    template: '// @sing-box-version 1.14\n{"dns":{"servers":[{"type":"local","tag":"dns-local"}]}}',
+    userOutbounds: [],
+  };
+  const valid = expandTemplate({
+    ...options, userDnsServers: [{ ...userDnsServer, domain_resolver: 'dns-local' }],
+  }).exportConfig();
+  assert.ok(valid.ok, JSON.stringify(valid.diagnostics));
+  assert.deepEqual(JSON.parse(valid.value.json).dns.servers[1].headers, userDnsServer.headers);
+  const invalid = expandTemplate({
+    ...options, userDnsServers: [{ ...userDnsServer, domain_resolver: { server: 'dns-local', client_subnet: '223.5.5.0/24' } }],
+  }).exportConfig();
+  assert.equal(invalid.ok, false);
+  assert.ok(invalid.diagnostics.some(diagnostic => diagnostic.code === 'TEMPLATE_FIXED_CLIENT_SUBNET'
+    && diagnostic.path === '/dns/servers/1/domain_resolver/client_subnet'));
+});

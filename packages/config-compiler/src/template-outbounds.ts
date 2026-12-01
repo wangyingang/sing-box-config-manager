@@ -1,6 +1,6 @@
 import { object, objects, strings } from './json.js';
 import { isOutboundReferenceField, type TemplateInspection, type TemplateOutboundReference } from './template-inspection.js';
-import { pointer } from './template-jsonc.js';
+import { isClientSubnetField, pointer } from './template-jsonc.js';
 import type { Diagnostic, Json, Obj } from './types.js';
 import type { TargetPlatform } from './target-platform.js';
 
@@ -41,7 +41,7 @@ function isProxyGroup(type: Json | undefined): boolean {
 }
 
 function visitOutboundFields(
-  config: Obj, inactive: ReadonlySet<string>, visit: (owner: Obj, key: string, path: Path) => void,
+  config: Obj, inactive: ReadonlySet<string>, visit: (owner: Obj, key: string, path: Path) => void, report: Report,
 ) {
   function walk(value: Json, path: Path, inboundType?: Json) {
     if (Array.isArray(value)) {
@@ -57,6 +57,11 @@ function visitOutboundFields(
       }
       for (const [key, item] of Object.entries(value)) {
         const field = [...path, key];
+        const dnsServer = path[0] === 'dns' && path[1] === 'servers' && typeof path[2] === 'number';
+        if ((path[0] === 'outbounds' || dnsServer) && isClientSubnetField(field)) {
+          report({ severity: 'error', code: 'TEMPLATE_FIXED_CLIENT_SUBNET', path: pointer(field),
+            message: `${dnsServer ? 'DNS 服务器' : '出站'}不能固定 client_subnet，ECS 网段只能由本次请求提供` });
+        }
         if (isOutboundReferenceField(field, value.type, value.action, inboundType)) visit(value, key, field);
         if (Array.isArray(item) || object(item)) walk(item, field, inboundType);
       }
@@ -197,7 +202,7 @@ function findDirectPath(
 }
 
 export function expandOutbounds(
-  config: Obj, template: TemplateInspection, platform: TargetPlatform,
+  config: Obj, template: TemplateInspection, { platform, inactiveRules }: { platform: TargetPlatform; inactiveRules: ReadonlySet<string> },
   { userOutbounds = [], outboundMemberAppends = {}, outboundSelections = {} }: TemplateOutboundInputs,
   report: Report,
 ) {
@@ -235,8 +240,6 @@ export function expandOutbounds(
     }
   }
 
-  const inactive = new Set(template.platformRestrictions
-    .filter(({ platforms }) => !platforms.includes(platform)).map(({ location }) => location.path));
   function checkReference(tag: string, path: string) {
     if (outbounds.has(tag)) return;
     const other = tags.get(tag);
@@ -245,7 +248,7 @@ export function expandOutbounds(
   }
 
   const detours = new Map<string, OutboundDependency[]>();
-  visitOutboundFields(config, inactive, (owner, key, path) => {
+  visitOutboundFields(config, inactiveRules, (owner, key, path) => {
     const location = pointer(path);
     const binding = bindings.get(location);
     if (binding === null) return;
@@ -268,7 +271,7 @@ export function expandOutbounds(
       edges.push({ tag: value, path: location, kind: 'detour' });
       detours.set(tag, edges);
     }
-  });
+  }, report);
 
   const groups = new Map<string, OutboundDependency[]>();
   const graph = new Map<string, OutboundDependency[]>();
@@ -295,5 +298,10 @@ export function expandOutbounds(
     defaultOutbound: typeof routeFinal === 'string' && routeFinal ? routeFinal : typeof firstTag === 'string' ? firstTag : null,
     requiredOutbounds,
   };
-  return { preview, resources, outboundDependencies: graph };
+  const businessOutboundTags = new Set<string>();
+  for (const [tag, { definition, path }] of outbounds) {
+    const templateDirect = definition.type === 'direct' && path[0] === 'outbounds' && Number(path[1]) < templateOutboundCount;
+    if (isProxyType(definition.type) || templateDirect) businessOutboundTags.add(tag);
+  }
+  return { preview, resources, outboundDependencies: graph, businessOutboundTags };
 }
