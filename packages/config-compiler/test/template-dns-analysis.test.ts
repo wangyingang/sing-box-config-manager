@@ -130,11 +130,12 @@ for (const { description, firstServer, expectedOutcome } of [
   });
 }
 
-for (const [mode, rules] of [
-  ['and', [{ domain: ['ok.example', 'other.example'] }, { domain: ['ok.example', 'alt.example'] }]],
-  ['or', [{ domain: 'ok.example' }, { domain: 'alt.example' }]],
+for (const [description, mode, rules] of [
+  ['overlapping exact domains', 'and', [{ domain: ['ok.example', 'other.example'] }, { domain: ['ok.example', 'alt.example'] }]],
+  ['alternative exact domains', 'or', [{ domain: 'ok.example' }, { domain: 'alt.example' }]],
+  ['a domain or a query type', 'or', [{ domain: 'ok.example' }, { query_type: 'A' }]],
 ] as const) {
-  test(`keeps only the reachable DNS coverage source after an invalid logical ${mode} rule`, () => {
+  test(`keeps only the reachable DNS coverage source after an invalid rule matching ${description}`, () => {
     const invalidRule = { type: 'logical', mode, rules, action: 'route', server: 'missing' };
     const template = dnsCoverageTemplate.replace('      { "domain": "ok.example", "action": "reject" }',
       reject => `      ${JSON.stringify(invalidRule)},\n${reject},\n      { "domain": "other.example", "action": "reject" }`);
@@ -152,6 +153,17 @@ for (const [mode, rules] of [
     ]);
   });
 }
+
+test('omits coverage after an invalid DNS rule whose logical conditions always match', () => {
+  const template = dnsCoverageTemplate.replace('      { "domain": "ok.example", "action": "reject" }', reject => `
+      { "type": "logical", "mode": "or", "invert": true, "rules": [{ "query_dnssec": false, "invert": true }],
+        "action": "route", "server": "missing" },
+${reject}`);
+  const report = expandDnsCoverage(['ok.example'], template).analyzeDns();
+  assert.equal(report.status, 'analyzed');
+  assert.deepEqual([...report.branches()].map(({ outcome }) => outcome.kind), ['invalid-rule']);
+  assert.deepEqual(report.coverage, []);
+});
 
 const voiceSitesTemplate = dnsCoverageTemplate.replace('"domain": "ok.example"', '"rule_set": "voice-sites"')
   .replace('"route": {', `"route": {
