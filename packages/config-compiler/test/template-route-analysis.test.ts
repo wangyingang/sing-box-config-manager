@@ -168,6 +168,83 @@ test('distinct rulesets with a conflicting tag cannot prove coverage and both ma
   assert.equal(expansion.exportConfig().ok, false);
 });
 
+function expandVoiceRuleSet(invert: number | boolean) {
+  const expansion = expandTemplate({
+    platform: 'macos-standalone', target: baseInput.target,
+    template: `// @sing-box-version 1.14
+    {
+      "outbounds": [{ "type": "direct", "tag": "egress" }],
+      "route": {
+        "rule_set": [{ "type": "inline", "tag": "sites", "rules": [{ "domain": "ok.example", "invert": ${invert} }] }],
+        "rules": [
+          { "rule_set": "sites", "action": "reject" },
+          // @user-route-rules
+        ]
+      }
+    }`,
+    businesses: [{ id: 'voice', route: { ruleSets: ['sites'], action: { type: 'route', outbound: 'egress' } } }],
+  });
+  assert.deepEqual(expansion.preview.route.map(({ source }) => source.kind === 'template'
+    ? [source.kind, source.location.path] : [source.kind, source.id, source.path]), [
+    ['template', '/route/rules/0'], ['business', 'voice', '/businesses/0/route'],
+  ]);
+  return expansion;
+}
+
+test('a Route match stops at the invalid rule-set declaration and cannot prove coverage of voice', () => {
+  const expansion = expandVoiceRuleSet(7);
+  const exported = expansion.exportConfig();
+  assert.equal(exported.ok, false);
+  const declarationError = exported.diagnostics.find(diagnostic =>
+    diagnostic.code === 'SCHEMA_INVALID' && diagnostic.path === '/route/rule_set/0');
+  assert.ok(declarationError);
+
+  const report = expansion.analyzeRoute();
+  assert.equal(report.status, 'analyzed');
+  assert.equal(report.entry, 0);
+  assert.deepEqual(report.rules[0].onMatch, { kind: 'invalid-rule', diagnostics: [declarationError] });
+  assert.deepEqual(report.coverage, []);
+});
+
+test('the repaired rule-set declaration lets the template reject and fully cover voice', () => {
+  const expansion = expandVoiceRuleSet(false);
+  const exported = expansion.exportConfig();
+  assert.ok(exported.ok, JSON.stringify(exported.diagnostics));
+
+  const report = expansion.analyzeRoute();
+  assert.equal(report.status, 'analyzed');
+  assert.deepEqual(report.rules[0].onMatch, { kind: 'reject' });
+  assert.deepEqual(report.coverage.map(({ kind, by, business, outbound }) => ({ kind, by, id: business.id, outbound })), [
+    { kind: 'full', by: [0], id: 'voice', outbound: 'egress' },
+  ]);
+  assert.match(report.coverage[0].message, /无法由该业务选中.*egress/);
+  assert.equal(report.rules[1].onMatch, null);
+});
+
+test('a Route rule receives a declaration error once across nested references to its retained aliases', () => {
+  const { expansion, report } = analyze({
+    platform: 'macos-standalone', target: baseInput.target,
+    template: `// @sing-box-version 1.14
+    { "route": {
+      "rule_set": [
+        { "type": "inline", "tag": "unused", "rules": [{ "domain": "unused.example" }] },
+        { "type": "inline", "tag": "other", "rules": [{ "domain": "other.example" }] },
+        { "type": "inline", "tag": ["sites", "alias"], "rules": [{ "domain": "ok.example", "invert": 7 }] }
+      ],
+      "rules": [
+        { "rule_set": "other", "action": "reject" },
+        { "type": "logical", "mode": "or", "rules": [{ "rule_set": "sites" }, { "rule_set": "alias" }], "action": "reject" }
+      ]
+    } }`,
+  });
+  const declarationError = expansion.diagnostics.find(diagnostic =>
+    diagnostic.code === 'SCHEMA_INVALID' && diagnostic.path === '/route/rule_set/1');
+  assert.ok(declarationError);
+  assert.deepEqual(report.rules[0].onMatch, { kind: 'reject' });
+  assert.equal(report.rules[0].onMiss, 1);
+  assert.deepEqual(report.rules[1].onMatch, { kind: 'invalid-rule', diagnostics: [declarationError] });
+});
+
 test('a rule requiring both TCP and UDP cannot cover part of a business', () => {
   const custom = `// @sing-box-version 1.14
   { "outbounds": [{ "type": "direct", "tag": "direct" }], "route": { "rules": [

@@ -103,9 +103,29 @@ export function referencedRuleSetTags(conditions: Obj, section: 'dns' | 'route')
 
 export type RuleSetConflicts = ReadonlyMap<string, readonly Diagnostic[]>;
 
-export function ruleSetConflictDiagnostics(
+/** Schema paths index the retained declarations in the candidate, after pruning and alias selection. */
+export function ruleSetSchemaErrors(declarations: Json | undefined, diagnostics: readonly TemplateExpansionDiagnostic[]) {
+  const errors = new Map<string, TemplateExpansionDiagnostic[]>();
+  if (!Array.isArray(declarations)) return errors;
+
+  for (const diagnostic of diagnostics) {
+    if (diagnostic.code !== 'SCHEMA_INVALID') continue;
+    const match = /^\/route\/rule_set\/(\d+)(?:\/|$)/.exec(diagnostic.path);
+    if (!match) continue;
+    const declaration = declarations[Number(match[1])];
+    if (!object(declaration)) continue;
+    for (const tag of new Set(strings(declaration.tag))) {
+      const previous = errors.get(tag);
+      if (previous) previous.push(diagnostic);
+      else errors.set(tag, [diagnostic]);
+    }
+  }
+  return errors;
+}
+
+export function ruleSetReferenceDiagnostics(
   source: TemplateRulePreview['source'], tags: readonly string[], conflicts: RuleSetConflicts,
-  businessPath?: string,
+  schemaErrors: ReadonlyMap<string, readonly TemplateExpansionDiagnostic[]>, businessPath?: string,
 ): TemplateExpansionDiagnostic[] {
   const diagnostics: TemplateExpansionDiagnostic[] = [];
   for (const tag of tags) {
@@ -115,7 +135,8 @@ export function ruleSetConflictDiagnostics(
         : { ...conflict, ...source.location });
     }
   }
-  return diagnostics;
+  if (!schemaErrors.size) return diagnostics;
+  return [...diagnostics, ...new Set(tags.flatMap(tag => schemaErrors.get(tag) ?? []))];
 }
 
 function templateDeclarations(config: Obj): Json[] {

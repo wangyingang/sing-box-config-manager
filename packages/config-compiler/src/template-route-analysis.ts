@@ -1,7 +1,9 @@
 import type { TemplateBusinessRuleSource } from './template-businesses.js';
 import type { TemplateExpansionDiagnostic, TemplateRulePreview } from './template-expansion.js';
 import { anyRouteMatch, implies, knownOverlap, routeMatch, type RouteMatch } from './template-route-match.js';
-import { referencedRuleSetTags, ruleSetConflictDiagnostics, type RuleSetConflicts } from './template-rule-sets.js';
+import {
+  referencedRuleSetTags, ruleSetReferenceDiagnostics, ruleSetSchemaErrors, type RuleSetConflicts,
+} from './template-rule-sets.js';
 import type { Json } from './types.js';
 
 export interface TemplateRouteOutbound {
@@ -84,15 +86,16 @@ function describeCoverage(rule: Rule, predecessors: readonly Rule[]): TemplateRo
 export function analyzeTemplateRoute(
   preview: readonly TemplateRulePreview[], diagnostics: readonly TemplateExpansionDiagnostic[],
   outboundTypes: ReadonlyMap<string, string>, fallback: TemplateRouteOutbound | null,
-  ruleSets: { unavailable: ReadonlySet<string>; conflicts: RuleSetConflicts },
+  ruleSets: { declarations: Json | undefined; unavailable: ReadonlySet<string>; conflicts: RuleSetConflicts },
 ): TemplateRouteAnalysis {
   const outbound = (tag: string): TemplateRouteOutbound => ({ tag, type: outboundTypes.get(tag) ?? null });
+  const invalidRuleSets = ruleSetSchemaErrors(ruleSets.declarations, diagnostics);
   const rules: Rule[] = preview.map((rule, index) => {
     const tags = referencedRuleSetTags(rule.conditions, 'route');
     const { source } = rule;
     const businessPath = source.kind === 'business' ? `${source.path}/publicRuleSets` : undefined;
     const errors = [...ruleErrors(rule, index, diagnostics),
-      ...ruleSetConflictDiagnostics(source, tags, ruleSets.conflicts, businessPath)];
+      ...ruleSetReferenceDiagnostics(source, tags, ruleSets.conflicts, invalidRuleSets, businessPath)];
     const action = rule.action.action ?? null;
     let outcome: TemplateRouteOutcome;
     if (errors.length) outcome = { kind: 'invalid-rule', diagnostics: errors };
