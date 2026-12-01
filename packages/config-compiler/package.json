@@ -20,7 +20,8 @@
   },
   "homepage": "https://github.com/wangyingang/sing-box-config-manager#readme",
   "dependencies": {
-    "ipaddr.js": "2.5.0"
+    "ipaddr.js": "2.5.0",
+    "jsonc-parser": "3.3.1"
   },
   "devDependencies": {
     "@types/node": "26.6.6",
