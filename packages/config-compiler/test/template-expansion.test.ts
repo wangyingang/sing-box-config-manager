@@ -122,7 +122,7 @@ test('uses the target Schema action definitions to show new action parameters in
   { "domain": "example.test", "action": "direct", "connect_timeout": "2s" },
   { "network_type": "wifi", "action": "reject" }
 ] } }`,
-    platform: 'windows',
+    platform: 'android',
     target: {
       version: '1.15.0-alpha.10',
       schema: {
@@ -154,7 +154,7 @@ test('shows known direct action parameters for an equivalent inline Schema', () 
   { "network_type": "wifi", "action": "direct", "connect_timeout": "2s" },
   { "type": "logical", "mode": "or", "rules": [{ "domain": "example.test" }], "action": "direct", "network_type": "wifi" }
 ] } }`,
-    platform: 'windows',
+    platform: 'android',
     target: {
       version: '1.15.0-alpha.10',
       schema: { properties: { route: { properties: { rules: { items: { properties: {

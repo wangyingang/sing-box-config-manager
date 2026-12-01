@@ -1,4 +1,5 @@
 import { createScanner, getNodePath, parseTree, printParseErrorCode, SyntaxKind, type JSONPath, type Node, type ParseError } from 'jsonc-parser';
+import type { TargetPlatform } from './target-platform.js';
 import type { Diagnostic } from './types.js';
 
 export interface TemplateLocation {
@@ -10,6 +11,7 @@ export interface TemplateLocation {
 }
 
 export interface TemplateDiagnostic extends Diagnostic, TemplateLocation {
+  platform?: TargetPlatform;
   /** Earlier occurrence of a duplicate field or marker. */
   first?: TemplateLocation;
 }
@@ -24,6 +26,17 @@ export interface TemplateDirective {
 
 export function pointer(path: JSONPath): string {
   return path.map((part) => '/' + String(part).replaceAll('~', '~0').replaceAll('/', '~1')).join('');
+}
+
+export function nativeRuleOption(rule: Node, name: string): Node | undefined {
+  if (rule.type !== 'object') return;
+  // The native JSON decoder also accepts case variants when the caller's Schema allows them.
+  let value: Node | undefined;
+  for (const property of rule.children ?? []) {
+    const [key, field] = property.children ?? [];
+    if (key?.value.toLowerCase() === name) value = field;
+  }
+  return value;
 }
 
 export function isClientSubnetField(path: JSONPath): boolean {

@@ -28,6 +28,9 @@ export type {
   TemplateRouteAnalysis, TemplateRouteCoverage, TemplateRouteOutbound, TemplateRouteOutcome, TemplateRouteStep,
 } from './template-route-analysis.js';
 export type { TemplateOutboundInputs, TemplateOutboundPreview, TemplateOutboundSelectionPreview } from './template-outbounds.js';
-export type { TemplateBusiness, TemplateBusinessDomain, TemplateBusinessRuleSource } from './template-businesses.js';
+export type { TemplateBusiness, TemplateBusinessDomain, TemplateBusinessRuleSource, TemplatePlatformPreset } from './template-businesses.js';
 export type { TemplatePublicRuleSet } from './template-rule-sets.js';
 export type { TemplateInlineRuleSetInputs, TemplateInlineRuleSetValues } from './template-inline-rule-sets.js';
+export type {
+  TemplateDnsAnalysis, TemplateDnsBranch, TemplateDnsOutcome, TemplateDnsPredicate, TemplateDnsQuery, TemplateDnsStep,
+} from './template-dns-analysis.js';

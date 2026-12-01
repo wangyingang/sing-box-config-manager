@@ -2,13 +2,16 @@ import ipaddr from 'ipaddr.js';
 import { compileSchema } from 'json-schema-library';
 import { findNodeAtLocation, getNodePath, getNodeValue, type Node } from 'jsonc-parser';
 import { object, objects, strings } from './json.js';
+import { analyzeTemplateDns, type TemplateDnsAnalysis } from './template-dns-analysis.js';
 import { appendDnsServers, preserveImplicitDnsDefault, validateDnsDependencies } from './template-dns.js';
+import { appendHttpClients, validateHttpClients } from './template-http-clients.js';
 import { isTargetPlatform, type TargetPlatform } from './target-platform.js';
 import { expandBusinessRules, type TemplateBusiness, type TemplateBusinessRuleSource } from './template-businesses.js';
+import { templatePlatformDiagnostics } from './template-platforms.js';
 import { isInlineRuleSetType, prepareInlineRuleSets, type TemplateInlineRuleSetInputs } from './template-inline-rule-sets.js';
 import { readTemplate } from './template-inspection.js';
 import { expandOutbounds, type TemplateOutboundInputs, type TemplateOutboundPreview } from './template-outbounds.js';
-import { pointer, type TemplateLocation } from './template-jsonc.js';
+import { nativeRuleOption, pointer, type TemplateLocation } from './template-jsonc.js';
 import { analyzeTemplateRoute, type TemplateRouteAnalysis } from './template-route-analysis.js';
 import { resolveTemplateRuleSets, ruleSetSourcePath, type RuleSetOrigins, type TemplatePublicRuleSet } from './template-rule-sets.js';
 import type { Diagnostic, Json, Obj } from './types.js';
@@ -30,6 +33,10 @@ export interface TemplateExpansionInput extends TemplateOutboundInputs, Template
   businesses?: readonly TemplateBusiness[];
   /** Public rule sets available for business selection, identified by stable SRS URL. */
   publicRuleSets?: readonly TemplatePublicRuleSet[];
+  /** Stable SRS URL to explicitly selected local HTTP client tag. */
+  ruleSetHttpClientSelections?: Readonly<Record<string, string>>;
+  /** Complete native HTTP client definitions, in the caller's order. */
+  userHttpClients?: readonly Obj[];
   /** Complete native DNS server definitions, in the caller's order. */
   userDnsServers?: readonly Obj[];
 }
@@ -38,6 +45,7 @@ export interface TemplateExpansionDiagnostic extends Diagnostic {
   line?: number;
   column?: number;
   first?: TemplateLocation;
+  platform?: TargetPlatform;
   business?: TemplateBusinessRuleSource;
 }
 
@@ -53,6 +61,7 @@ export interface TemplateExpansion {
     inlineRuleSets: readonly Obj[];
   };
   diagnostics: readonly TemplateExpansionDiagnostic[];
+  analyzeDns(): TemplateDnsAnalysis;
   analyzeRoute(): TemplateRouteAnalysis;
   exportConfig(): TemplateExportResult;
 }
@@ -95,26 +104,15 @@ function isIPv4Network24(subnet: string): boolean {
     && ipaddr.IPv4.isValidFourPartDecimal(subnet.slice(0, -3));
 }
 
-function dnsRuleOption(rule: Node, name: string): Node | undefined {
-  if (rule.type !== 'object') return;
-  // The native JSON decoder also accepts case variants when the caller's Schema allows them.
-  let value: Node | undefined;
-  for (const property of rule.children ?? []) {
-    const [key, field] = property.children ?? [];
-    if (key?.value.toLowerCase() === name) value = field;
-  }
-  return value;
-}
-
 function dnsResponseReferences(rule: Node, response: string | true): Node[] {
-  const action = dnsRuleOption(rule, 'action');
-  if (dnsRuleOption(rule, 'type')?.value === 'logical') {
-    const children = dnsRuleOption(rule, 'rules')?.children ?? [];
+  const action = nativeRuleOption(rule, 'action');
+  if (nativeRuleOption(rule, 'type')?.value === 'logical') {
+    const children = nativeRuleOption(rule, 'rules')?.children ?? [];
     const references = children.flatMap(child => dnsResponseReferences(child, response));
     if (response === true && action?.value === 'respond') references.push(action);
     return references;
   }
-  const match = dnsRuleOption(rule, 'match_response');
+  const match = nativeRuleOption(rule, 'match_response');
   if (match?.value === response) return [match];
   if (response === true && action?.value === 'respond' && !(match?.type === 'string' && match.value)) return [action];
   return [];
@@ -132,7 +130,9 @@ function nativeActionProperties(schema: unknown, section: 'dns' | 'route', actio
   }
 }
 
-function previewRule(rule: Obj, section: 'dns' | 'route', location: TemplateLocation, schema: unknown): TemplateRulePreview {
+function previewRule(
+  rule: Obj, section: 'dns' | 'route', source: TemplateRulePreview['source'], schema: unknown,
+): TemplateRulePreview {
   const action = rule.action === undefined || rule.action === '' ? 'route' : rule.action;
   const properties = nativeActionProperties(schema, section, action);
   const direct = section === 'route' && action === 'direct';
@@ -146,13 +146,27 @@ function previewRule(rule: Obj, section: 'dns' | 'route', location: TemplateLoca
   return {
     conditions: Object.fromEntries(entries.filter(([key]) => !isAction(key))),
     action: { ...Object.fromEntries(entries.filter(([key]) => isAction(key))), action },
-    source: { kind: 'template', location },
+    source,
   };
+}
+
+function isAppendedResource(path: string, root: Node): boolean {
+  const resource = /^\/(?:outbounds|dns\/servers|http_clients)\/\d+(?=\/|$)/.exec(path);
+  return resource !== null && !nodeAtPointer(root, resource[0]);
+}
+
+function normalizeDnsRuleFields(rule: Obj): Obj {
+  // Native option names are case insensitive. Keep the original spellings in export and source locations.
+  const normalized = Object.fromEntries(Object.entries(rule).map(([key, value]) => [key.toLowerCase(), value]));
+  if (normalized.type === 'logical' && Array.isArray(normalized.rules)) {
+    normalized.rules = normalized.rules.map(child => object(child) ? normalizeDnsRuleFields(child) : child);
+  }
+  return normalized;
 }
 
 function locateSchemaError(
   path: string, root: Node, preview: Record<'dns' | 'route', TemplateRulePreview[]>, ruleSetOrigins: RuleSetOrigins,
-): { node?: Node; source?: TemplateBusinessRuleSource } {
+): { node?: Node; source?: TemplateBusinessRuleSource; templatePath?: string } {
   const rulePath = /^\/(dns|route)\/rules\/(\d+)(?=\/|$)/.exec(path);
   const source = rulePath && preview[rulePath[1] === 'dns' ? 'dns' : 'route'][Number(rulePath[2])]?.source;
   if (source && source.kind === 'business') return { source };
@@ -166,9 +180,8 @@ function locateSchemaError(
     const mapped = ruleSetSourcePath(parts, ruleSetOrigins);
     return mapped?.[0] === 'route' ? { node: nodeAtPointer(root, pointer(mapped), true) } : {};
   }
-  const resource = /^\/(?:outbounds|dns\/servers)\/\d+(?=\/|$)/.exec(templatePath);
-  if (resource && !nodeAtPointer(root, resource[0])) return {};
-  return { node: nodeAtPointer(root, templatePath, true) };
+  if (isAppendedResource(templatePath, root)) return {};
+  return { node: nodeAtPointer(root, templatePath, true), templatePath };
 }
 
 function decodePointerPart(segment: string): string {
@@ -190,7 +203,7 @@ function nodeAtPointer(root: Node, path: string, nearest = false): Node | undefi
 /** Expand once for ordered rule preview and repeatable, validated JSON export. */
 export function expandTemplate({
   template, platform, target, settings, trustedEcsSubnet, businesses = [], userDnsServers, publicRuleSets = [],
-  inlineRuleSetValues, userInlineRuleSets, ...outboundInputs
+  inlineRuleSetValues, userInlineRuleSets, ruleSetHttpClientSelections = {}, userHttpClients, ...outboundInputs
 }: TemplateExpansionInput): TemplateExpansion {
   const parsed = readTemplate(template);
   const diagnostics: TemplateExpansionDiagnostic[] = parsed.diagnostics;
@@ -199,6 +212,7 @@ export function expandTemplate({
   if (!parsed.ok) return {
     preview: { ...preview, dnsServers: [], inlineRuleSets: [], outbounds: [], defaultOutbound: null, requiredOutbounds: [] },
     diagnostics,
+    analyzeDns: () => ({ status: 'unavailable', diagnostics: structuredClone(diagnostics) }),
     analyzeRoute: () => ({ status: 'unavailable', diagnostics: structuredClone(diagnostics) }),
     exportConfig: () => ({ ok: false, diagnostics }),
   };
@@ -237,32 +251,40 @@ export function expandTemplate({
       removedEvaluate = nodeAtPointer(parsed.root, evaluatePath);
     }
   }
+  const platformDiagnostics = templatePlatformDiagnostics(parsed.root, parsed.value, parsed.locate, [platform], inactiveRules);
+  diagnostics.push(...platformDiagnostics.filter(diagnostic => diagnostic.severity === 'error'));
   const report = (diagnostic: Diagnostic, business?: TemplateBusinessRuleSource) => {
     if (business) {
       diagnostics.push({ ...business.insertion, ...diagnostic, business });
+      return;
+    }
+    if (isAppendedResource(diagnostic.path, parsed.root)) {
+      diagnostics.push(diagnostic);
       return;
     }
     const node = nodeAtPointer(parsed.root, diagnostic.path)
       ?? nodeAtPointer(parsed.root, diagnostic.path.slice(0, diagnostic.path.lastIndexOf('/')));
     diagnostics.push({ ...diagnostic, ...(node && node !== parsed.root && parsed.locate(diagnostic.path, node.offset)) });
   };
+  appendHttpClients(config, userHttpClients, report);
   const inlineSets = prepareInlineRuleSets(config, parsed.inlineRuleSetSlots, { inlineRuleSetValues, userInlineRuleSets }, report);
   const ruleSets = resolveTemplateRuleSets(config, parsed.value, platform, inactiveRules,
-    { catalog: publicRuleSets, userInlineRuleSets: inlineSets, businesses }, report);
+    { catalog: publicRuleSets, userInlineRuleSets: inlineSets, businesses, httpClientSelections: ruleSetHttpClientSelections }, report);
   const preserveLocalDns = appendDnsServers(config, userDnsServers, report);
   const outbounds = expandOutbounds(config, parsed.value, { platform, inactiveRules, ruleSetOrigins: ruleSets.origins }, outboundInputs, report);
   if (preserveLocalDns) preserveImplicitDnsDefault(config, outbounds.resources);
+  validateHttpClients(config, outbounds.resources, ruleSets.httpClientReferences, report);
   const businessTargets = { dns: new Set(outbounds.resources.dnsServers.keys()), route: outbounds.businessOutboundTags };
 
   // Only check references that could lose their preceding evaluate due to ECS filtering.
-  const removedTag = removedEvaluate && dnsRuleOption(removedEvaluate, 'tag')?.value;
+  const removedTag = removedEvaluate && nativeRuleOption(removedEvaluate, 'tag')?.value;
   const removedResponse = typeof removedTag === 'string' && removedTag ? removedTag : true;
   let hasReplacementResponse = false;
   for (const section of ['dns', 'route'] as const) {
     const options = config[section];
     const nodes = findNodeAtLocation(parsed.root, [section, 'rules'])?.children;
     const insertion = section === 'dns' ? parsed.value.dnsRules : parsed.value.routeRules;
-    const businessRules = expandBusinessRules(section, businesses, insertion, businessTargets[section], ruleSets.businessTags,
+    const businessRules = expandBusinessRules(section, businesses, insertion, platform, businessTargets[section], ruleSets.businessTags,
       diagnostic => report(diagnostic, diagnostic.business));
     const output: Json[] = [];
     function insertBusinesses() {
@@ -287,8 +309,8 @@ export function expandTemplate({
               ...parsed.locate(pointer(getNodePath(reference)), reference.offset), message: '此规则引用的 ECS 二次响应已随查询移除' });
           }
         }
-        hasReplacementResponse = dnsRuleOption(node, 'action')?.value === 'evaluate'
-          && (dnsRuleOption(node, 'tag')?.value || true) === removedResponse;
+        hasReplacementResponse = nativeRuleOption(node, 'action')?.value === 'evaluate'
+          && (nativeRuleOption(node, 'tag')?.value || true) === removedResponse;
       }
       if (ecsSubnet !== undefined && path === ecsRules?.evaluate.path && object(rule)) {
         rule.client_subnet = ecsSubnet;
@@ -297,9 +319,9 @@ export function expandTemplate({
           if (field.toLowerCase() === 'remove_client_subnet' && rule[field] === true) delete rule[field];
         }
       }
-      const location = parsed.locate(path, node.offset);
-      preview[section].push(object(rule) ? previewRule(rule, section, location, target.schema)
-        : { conditions: {}, action: {}, source: { kind: 'template', location } });
+      const source = { kind: 'template' as const, location: parsed.locate(path, node.offset) };
+      preview[section].push(object(rule) ? previewRule(rule, section, source, target.schema)
+        : { conditions: {}, action: {}, source });
       output.push(rule);
     }
     if (insertion?.index === options.rules.length) insertBusinesses();
@@ -317,14 +339,23 @@ export function expandTemplate({
       const validator = compileSchema(target.schema, {
         formatAssertion: 'meta-schema', throwOnInvalidSchema: true, throwOnInvalidRef: true,
       });
+      const invalidTemplatePaths: string[] = [];
       for (const issue of validator.validate(config).errors) {
-        const missingKey = issue.code === 'required-property-error' ? issue.data.key : undefined;
-        const path = issue.data.pointer.replace(/^#/, '') + (typeof missingKey === 'string' ? pointer([missingKey]) : '');
-        const { node, source } = locateSchemaError(path, parsed.root, preview, ruleSets.origins);
+        const property = issue.code === 'required-property-error' || issue.code === 'additional-property-error'
+          ? issue.data.key : undefined;
+        const path = issue.data.pointer.replace(/^#/, '') + (typeof property === 'string' ? pointer([property]) : '');
+        const { node, source, templatePath } = locateSchemaError(path, parsed.root, preview, ruleSets.origins);
+        if (templatePath !== undefined) invalidTemplatePaths.push(templatePath);
         const location = node ? parsed.locate(path, node.offset) : source?.insertion;
         // Library messages can contain input values, including credentials.
         diagnostics.push({ ...location, severity: 'error', code: 'SCHEMA_INVALID', path, ...(source && { business: source }),
           message: `${issue.code}: 不符合目标 Schema 的约束` });
+      }
+      for (const warning of platformDiagnostics) {
+        if (warning.severity === 'warning' && !invalidTemplatePaths.some(path =>
+          warning.path === path || warning.path.startsWith(path + '/') || path.startsWith(warning.path + '/'))) {
+          diagnostics.push(warning);
+        }
       }
     } catch {
       error('TARGET_SCHEMA_INVALID', '/target/schema', '无法使用调用方提供的 Schema 进行离线校验');
@@ -333,15 +364,22 @@ export function expandTemplate({
 
   const allowed = !diagnostics.some(diagnostic => diagnostic.severity === 'error');
   const version = target.version;
+  const dns = object(config.dns) ? config.dns : undefined;
+  // Keep the analysis tied to the candidate even when a caller edits a preview.
+  const dnsRules = (Array.isArray(dns?.rules) ? dns.rules : []).map((rule, index) => {
+    const entry = preview.dns[index];
+    return object(rule) ? previewRule(normalizeDnsRuleFields(rule), 'dns', structuredClone(entry.source), target.schema)
+      : structuredClone(entry);
+  });
+  const analysisDiagnostics = structuredClone(diagnostics);
   const routeRules = structuredClone(preview.route);
-  const routeDiagnostics = structuredClone(diagnostics);
   const outboundTypes = new Map<string, string>();
   for (const [tag, { definition }] of outbounds.resources.outbounds) {
     if (typeof definition.type === 'string') outboundTypes.set(tag, definition.type);
   }
   const route = object(config.route) ? config.route : undefined;
   const unavailableRuleSets = new Set(objects(route?.rule_set)
-    .filter(ruleSet => ruleSet.type !== 'inline' && ruleSet.type !== undefined)
+    .filter(ruleSet => !isInlineRuleSetType(ruleSet.type))
     .flatMap(ruleSet => strings(ruleSet.tag)));
   const { defaultOutbound } = outbounds.preview;
   const hasImplicitDirect = (config.route === undefined || route && (route.final === undefined || route.final === ''))
@@ -350,11 +388,11 @@ export function expandTemplate({
     : hasImplicitDirect ? { tag: 'direct', type: 'direct' } : null;
   return {
     preview: { ...preview, ...outbounds.preview,
-      inlineRuleSets: structuredClone(objects(object(config.route) ? config.route.rule_set : undefined)
-        .filter(definition => isInlineRuleSetType(definition.type))),
+      inlineRuleSets: structuredClone(objects(route?.rule_set).filter(definition => isInlineRuleSetType(definition.type))),
       dnsServers: structuredClone(objects(object(config.dns) ? config.dns.servers : undefined)) },
     diagnostics,
-    analyzeRoute: () => analyzeTemplateRoute(structuredClone(routeRules), structuredClone(routeDiagnostics),
+    analyzeDns: () => analyzeTemplateDns(dns, dnsRules, analysisDiagnostics),
+    analyzeRoute: () => analyzeTemplateRoute(structuredClone(routeRules), structuredClone(analysisDiagnostics),
       outboundTypes, fallback, { unavailable: unavailableRuleSets, conflicts: ruleSets.conflicts }),
     exportConfig: () => allowed ? { ok: true, value: { json: JSON.stringify(config), version }, diagnostics } : { ok: false, diagnostics },
   };

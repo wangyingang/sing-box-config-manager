@@ -62,6 +62,7 @@ const result = expansion.exportConfig();
 - `preview.dns` 和 `preview.route` 按展开顺序提供规则的匹配条件、动作和来源。目标 Schema 中的 sing-box 动作定义也用于识别模板规则的动作参数。一次展开可直接导出。修改输入后重新调用 `expandTemplate`。
 - `settings.logLevel` 有值时只覆盖 `log.level`。省略该值时跟随模板默认值。配置中的设备证书路径保留原样。
 - 校验错误阻止导出。Schema 诊断的 `path` 指向候选 JSON，存在原文对应位置时同时提供行列。
+- `inspectTemplate` 检查每个适用平台会保留的模板规则，定位不兼容字段和平台。适用性未知的字段会收到提示。`expandTemplate` 检查当前平台保留的规则。目标 Schema 接受但适用性未知的字段原样保留并提示。目标平台超出 `@template-platforms` 时仍可预览，导出会报告错误。
 
 ### 检查 Route 分流
 
@@ -125,6 +126,28 @@ const businesses: TemplateBusiness[] = [{
 - Route 的 `outbound` 选择实际节点、代理组或模板直连出站的 tag。DNS 的 `server` 选择实际 DNS 服务器的 tag。两侧都可用 `{ type: 'reject' }`。
 - 业务规则的 `source` 提供 `id`、输入 `path` 和存在时的模板标记位置 `insertion`。错误诊断通过 `business` 提供同一来源。没有插入标记时，对应业务显示在该侧固定规则之后并阻止导出。其余错误业务保留在标记处，修正输入后可重新展开并直接导出。
 
+### 选择平台预设
+
+可用 `route.preset` 传入平台预设的当前内容。例如，给 Android 应用选择一个已有的代理出站：
+
+```ts
+const business: TemplateBusiness = {
+  id: 'chat',
+  route: {
+    preset: {
+      name: '聊天应用',
+      platforms: ['android'],
+      conditions: { package_name: ['example.chat'] },
+    },
+    action: { type: 'route', outbound: 'jms-s1' },
+  },
+};
+```
+
+一份预设提供一套原生应用匹配条件，支持 `process_name`、`process_path`、`process_path_regex`、`package_name` 和 `package_name_regex`。预设条件保留 sing-box 原有的组合语义，与集合、自填 Route 域名和目标 IP 按任一命中组合。DNS 条件仍独立填写。
+
+切换到不支持预设的平台后，该业务保留在预览原位置。诊断提供业务、预设名称及目标平台，导出失败。调用方可传入 `enabled: false`，跳过该业务的 DNS 和 Route 规则。切回适用平台后，调用方可以使用原有条件、出口和顺序显式恢复。
+
 ### 填写并引用内联规则集
 
 在 `inlineRuleSetValues` 中按模板集合 tag 填写开放项。如果模板为 `office-domains` 标注了 `@user-values domain`，可以传入以下输入。带 `@user-values ip` 的集合使用 `destinationIPs`，接受单个 IPv4、IPv6 或 CIDR。
@@ -175,9 +198,29 @@ const businesses: TemplateBusiness[] = [{
 }];
 ```
 
-- 模板固定规则按本地 tag 引用 `route.rule_set` 中显式声明的集合。对于从目录选用的同一稳定 SRS 地址，Compiler 复用模板本地 tag 和已有下载设置。模板没有声明时，按首个生效选择的 tag 生成一份远程声明，并沿用模板的 `route.default_http_client`。
+- 模板固定规则按本地 tag 引用 `route.rule_set` 中显式声明的集合。对于从目录选用的同一稳定 SRS 地址，Compiler 复用模板本地 tag 和已有下载设置。模板没有声明时，按首个生效选择的 tag 生成一份远程声明。
 - DNS 请求分流可以组合多个纯域名规则集和自填域名，任一项命中即可采用该业务的 DNS 动作。Route 支持 IP 集和混合集。模板 DNS 规则含 `match_response` 时，也可使用 IP 集匹配响应地址。
 - Compiler 根据生效规则和 TUN 的 `route_address_set`、`route_exclude_address_set` 引用决定保留的声明。不同声明占用同一 tag 且都被引用时，诊断列出保留两份声明的规则或业务，并阻止导出。
+
+### 为公共规则集选择下载客户端
+
+调用方为每个稳定 SRS 地址保存一次选择，再传给 `expandTemplate`。多条 DNS、Route 业务可以共用该声明：
+
+```ts
+const expansion = expandTemplate({
+  template: jsonc,
+  platform: 'macos-standalone',
+  target: { version: '1.14.4', schema: schemaDocument },
+  publicRuleSets,
+  businesses,
+  userHttpClients: [{ tag: 'downloads' }],
+  ruleSetHttpClientSelections: { 'https://rules.example/stable/github.srs': 'downloads' },
+});
+```
+
+- 模板已指定声明的 `http_client` 时沿用模板设置。若旧选择与模板指定的客户端冲突，预览仍可查看，诊断指出声明和两项选择。用户确认采用模板设置后，调用方移除对应地址的选择并重新展开。其他校验通过后即可导出。
+- 模板未指定时，使用调用方为该地址选择的客户端。没有该选择时，声明继承模板的 `route.default_http_client`。两者均缺失时，诊断提示选择已有客户端或先创建一个。
+- `userHttpClients` 接受带本地 tag 的完整 sing-box 客户端定义，按输入顺序追加到顶层 `http_clients`。即使当前没有声明引用，Compiler 也会校验并保留这些定义。
 
 ### 按本次请求生成 ECS 二次查询
 
@@ -186,6 +229,28 @@ const businesses: TemplateBusiness[] = [{
 - ECS 关闭、网段缺失或配对规则不适用于目标平台时，预览和导出省略整对规则。保留模板的首次查询、响应和回退，也保留其余规则原有的 `remove_client_subnet` 选择。
 - DNS 业务指定服务器时，可在 `businesses[].dns.action` 设置 `removeClientSubnet: true` 移除请求自带的 ECS。省略或设为 `false` 时，预览和导出省略 `remove_client_subnet`。这个选择独立于本次是否生成 ECS 二次查询。
 - `inspectTemplate` 会报告固定 ECS 网段的字段路径和行列。用户出站和新增 DNS 服务器也不能通过域名解析设置提供固定网段。移除二次查询后，其他保留规则若仍引用已移除的响应，Compiler 会在引用位置报告错误并阻止导出。标记和查询顺序参见[模板作者指南](docs/template-authoring.md#ecs-的两条标记怎样配合)。
+
+### 按需推演 DNS 规则
+
+调用 `expansion.analyzeDns()` 检查本次展开后的 DNS 规则。无需传入查询样本。报告中的 `rules` 按最终 DNS 顺序排列，并保留模板位置或业务来源。
+
+```ts
+const report = expansion.analyzeDns();
+if (report.status === 'analyzed') {
+  for (const { steps, outcome } of report.branches()) {
+    if (outcome.kind !== 'respond') continue;
+    const respond = report.rules[outcome.rule];
+    const evaluate = report.rules[outcome.query.rule];
+    const skipped = report.rules.slice(outcome.skipsFrom);
+    console.log({ steps, respond, evaluate, skipped });
+  }
+}
+```
+
+- `steps` 记录分支的假设，包括原生条件是否匹配、哪条 `evaluate` 得到了可用响应。响应条件会指向对应查询的规则、服务器和 tag。是否匹配取决于请求、响应和规则集内容，检查不会发起 DNS 查询或下载规则集。
+- `outcome.query` 指出 `respond` 返回哪次查询的响应。索引从 0 开始，`skipsFrom` 指向终结动作后第一个跳过的位置。模板只检查响应存在时，`NXDOMAIN` 等 RCODE 也可返回。
+- 命中错误规则时，`invalid-rule` 提供原诊断。命中推演尚未支持的动作或并行选项时，`unsupported` 标明能推演到的最后一条规则。两种情况下，未命中分支继续检查。没有有效模板预览时，`status: 'unavailable'` 提供展开诊断。
+- 每次调用 `branches()` 都从第一条分支开始，调用方可逐条读取。分支较多时，可暂停迭代并在之后继续。DNS 推演独立于 Route 和导出校验。
 
 ## 从配置选择到完整配置
 
