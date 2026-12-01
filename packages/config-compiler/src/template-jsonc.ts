@@ -28,20 +28,23 @@ export function pointer(path: JSONPath): string {
   return path.map((part) => '/' + String(part).replaceAll('~', '~0').replaceAll('/', '~1')).join('');
 }
 
+export function nativeOptionName(key: string): string {
+  // Of the Unicode equivalents of ASCII letters, lowercasing handles Kelvin sign but leaves long s unchanged.
+  return key.toLowerCase().replaceAll('\u017f', 's');
+}
+
 export function nativeRuleOption(rule: Node, name: string): Node | undefined {
   if (rule.type !== 'object') return;
-  // Match the native decoder's last spelling with Unicode simple case folding.
-  const alias = new RegExp(`^${name}$`, 'iu');
   let value: Node | undefined;
   for (const property of rule.children ?? []) {
     const [key, field] = property.children ?? [];
-    if (key && alias.test(key.value)) value = field;
+    if (key && nativeOptionName(key.value) === name) value = field;
   }
   return value;
 }
 
 export function isClientSubnetField(path: JSONPath): boolean {
-  const option = (part: string | number | undefined) => typeof part === 'string' ? part.toLowerCase() : undefined;
+  const option = (part: string | number | undefined) => typeof part === 'string' ? nativeOptionName(part) : undefined;
   if (option(path.at(-1)) !== 'client_subnet') return false;
   const section = option(path[0]);
   const collection = option(path[1]);
@@ -140,7 +143,7 @@ export function parseTemplateJsonc(text: string) {
             error('TEMPLATE_FIELD_DUPLICATE', path, key.offset,
               `字段 ${JSON.stringify(key.value)} 在同一对象中重复，首次出现在第 ${original.line} 行`, original);
           }
-          if (key.value.toLowerCase() === 'client_subnet') {
+          if (nativeOptionName(key.value) === 'client_subnet') {
             const path = getNodePath(key);
             if (isClientSubnetField(path)) {
               error('TEMPLATE_FIXED_CLIENT_SUBNET', pointer(path), key.offset,
