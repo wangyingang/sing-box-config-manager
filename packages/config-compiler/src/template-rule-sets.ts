@@ -29,34 +29,53 @@ function collectReferences(owner: Obj, field: string, path: Path, usage: RuleSet
     ? [{ tag, path: pointer([...path, field, index]), usage, replaceTag: replacement => { value[index] = replacement; } }] : []);
 }
 
+function nativeOptionKey(owner: Obj, name: string): string {
+  // Match the native decoder's last case-insensitive option without changing its spelling.
+  let matched = name;
+  for (const key of Object.keys(owner)) {
+    if (key.toLowerCase() === name) matched = key;
+  }
+  return matched;
+}
+
 /** Known native consumers only. A matching tag in another field carries no reference semantics. */
 function templateRuleSetReferences(config: Obj, inactive: ReadonlySet<string> = new Set()): TemplateReference[] {
   function ruleReferences(rule: Json, path: Path, section: 'dns' | 'route'): TemplateReference[] {
     if (!object(rule)) return [];
-    if (rule.type === 'logical') {
-      return Array.isArray(rule.rules)
-        ? rule.rules.flatMap((child, index) => ruleReferences(child, [...path, 'rules', index], section)) : [];
+    if (rule[nativeOptionKey(rule, 'type')] === 'logical') {
+      const key = nativeOptionKey(rule, 'rules');
+      const children = rule[key];
+      return Array.isArray(children)
+        ? children.flatMap((child, index) => ruleReferences(child, [...path, key, index], section)) : [];
     }
-    const response = rule.match_response === true || typeof rule.match_response === 'string' && rule.match_response !== '';
+    const matchResponse = rule[nativeOptionKey(rule, 'match_response')];
+    const response = matchResponse === true || typeof matchResponse === 'string' && matchResponse !== '';
     const usage = section === 'route' ? 'route'
-      : rule.rule_set_ip_cidr_match_source === true ? 'dns-source' : response ? 'dns-response' : 'dns-query';
-    return collectReferences(rule, 'rule_set', path, usage);
+      : rule[nativeOptionKey(rule, 'rule_set_ip_cidr_match_source')] === true ? 'dns-source' : response ? 'dns-response' : 'dns-query';
+    return collectReferences(rule, nativeOptionKey(rule, 'rule_set'), path, usage);
   }
 
   const references: TemplateReference[] = [];
   for (const section of ['dns', 'route'] as const) {
-    const options = config[section];
-    if (!object(options) || !Array.isArray(options.rules)) continue;
-    for (const [index, rule] of options.rules.entries()) {
-      const path = [section, 'rules', index];
+    // Declaration expansion is anchored at route.rule_set, not a differently spelled Route section.
+    const sectionKey = section === 'route' ? section : nativeOptionKey(config, section);
+    const options = config[sectionKey];
+    if (!object(options)) continue;
+    const rulesKey = nativeOptionKey(options, 'rules');
+    const rules = options[rulesKey];
+    if (!Array.isArray(rules)) continue;
+    for (const [index, rule] of rules.entries()) {
+      const path = [sectionKey, rulesKey, index];
       if (!inactive.has(pointer(path))) references.push(...ruleReferences(rule, path, section));
     }
   }
-  if (Array.isArray(config.inbounds)) {
-    for (const [index, inbound] of config.inbounds.entries()) {
-      if (!object(inbound) || inbound.type !== 'tun') continue;
+  const inboundsKey = nativeOptionKey(config, 'inbounds');
+  const inbounds = config[inboundsKey];
+  if (Array.isArray(inbounds)) {
+    for (const [index, inbound] of inbounds.entries()) {
+      if (!object(inbound) || inbound[nativeOptionKey(inbound, 'type')] !== 'tun') continue;
       for (const field of ['route_address_set', 'route_exclude_address_set']) {
-        references.push(...collectReferences(inbound, field, ['inbounds', index], 'tun-address'));
+        references.push(...collectReferences(inbound, nativeOptionKey(inbound, field), [inboundsKey, index], 'tun-address'));
       }
     }
   }

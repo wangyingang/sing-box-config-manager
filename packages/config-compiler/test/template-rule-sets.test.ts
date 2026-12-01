@@ -195,6 +195,24 @@ test('rewrites known consumers of a merged alias and leaves unrelated values alo
   assert.deepEqual(expansion.preview.route[2].conditions, { rule_set: [tag] });
 });
 
+test('rewrites case-variant native references without changing their field spellings', () => {
+  const template = fixedAliases().replace('"outbounds":', `"DNS": { "RULES": [{
+    "TYPE": "logical", "mode": "or", "RULES": [
+      { "RULE_SET": "github-first" }, { "RULE_SET": ["github-second"] }
+    ], "action": "reject"
+  }] },
+  "INBOUNDS": [{ "TYPE": "tun", "ROUTE_ADDRESS_SET": "github-second" }],
+  "outbounds":`);
+  const config = exported({ template, platform, target: { ...target, schema: true } });
+  assert.equal(config.route.rule_set.length, 1);
+  const [{ tag }] = config.route.rule_set;
+  const [dnsRule] = config.DNS.RULES;
+  assert.deepEqual(dnsRule.RULES, [{ RULE_SET: tag }, { RULE_SET: [tag] }]);
+  assert.deepEqual(config.INBOUNDS, [{ TYPE: 'tun', ROUTE_ADDRESS_SET: tag }]);
+  assert.equal(config.route.rules[0].rule_set, tag);
+  assert.deepEqual(config.route.rules[1].rule_set, [tag]);
+});
+
 test('fixed Route rules still report both declaration sources when one tag points to different URLs', () => {
   const template = fixedAliases({ secondTag: 'github-first', secondUrl: 'https://rules.example/stable/other.srs' });
   const expansion = expandTemplate({ template, platform, target });
