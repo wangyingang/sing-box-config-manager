@@ -4,7 +4,9 @@ import { missingTemplateRuleSets } from './template-rule-sets.js';
 import type { Obj } from './types.js';
 import { templatePlatformDiagnostics } from './template-platforms.js';
 import { isTargetPlatform, type TargetPlatform } from './target-platform.js';
-import { parseTemplateJsonc, pointer, type TemplateDiagnostic, type TemplateDirective, type TemplateLocation } from './template-jsonc.js';
+import {
+  nativeRuleOption, parseTemplateJsonc, pointer, type TemplateDiagnostic, type TemplateDirective, type TemplateLocation,
+} from './template-jsonc.js';
 
 export interface TemplateProxyGroup {
   tag: string | null;
@@ -147,7 +149,7 @@ export function isOutboundReferenceField(
 export function inspectTemplate(source: string): TemplateInspectionResult {
   const result = readTemplate(source);
   if (!result.ok) return result;
-  const diagnostics = templatePlatformDiagnostics(result.root, result.value, result.locate);
+  const diagnostics = templatePlatformDiagnostics(result.ruleArrays, result.value, result.locate);
   for (const diagnostic of missingTemplateRuleSets(getNodeValue(result.root) as Obj)) {
     const path = diagnostic.path.slice(1).split('/').map(part => /^\d+$/.test(part) ? Number(part) : part);
     const node = findNodeAtLocation(result.root, path);
@@ -158,7 +160,8 @@ export function inspectTemplate(source: string): TemplateInspectionResult {
 }
 
 export function readTemplate(source: string): TemplateInspectionResult &
-  ({ ok: true; root: Node; locate: (path: string, offset: number) => TemplateLocation;
+  ({ ok: true; root: Node; ruleArrays: Record<'dns' | 'route', Node | undefined>;
+    locate: (path: string, offset: number) => TemplateLocation;
     inlineRuleSetSlots: ReadonlyMap<string, readonly TemplateInlineRuleSetSlot[]> } | { ok: false }) {
   const { root, directives, diagnostics, locate, error } = parseTemplateJsonc(source);
   if (!root || diagnostics.length) return { ok: false, diagnostics };
@@ -204,7 +207,8 @@ export function readTemplate(source: string): TemplateInspectionResult &
   const outboundReferences: { name: string; owner: Node; location: TemplateLocation }[] = [];
   const outbounds = findNodeAtLocation(root, ['outbounds']);
   const ruleSets = findNodeAtLocation(root, ['route', 'rule_set']);
-  const dnsRules = findNodeAtLocation(root, ['dns', 'rules']);
+  const dns = findNodeAtLocation(root, ['dns']);
+  const dnsRules = dns && nativeRuleOption(dns, 'rules');
   const routeRules = findNodeAtLocation(root, ['route', 'rules']);
   for (const marker of directives) {
     const { name, argument, offset, nextOffset } = marker;
@@ -231,12 +235,11 @@ export function readTemplate(source: string): TemplateInspectionResult &
       case '@user-route-rules': {
         const section = name === '@user-dns-rules' ? 'dns' : 'route';
         const array = insertionArray(target, nextOffset);
-        const arrayPath = `/${section}/rules`;
         const location = claim(marker, array ? pointer(getNodePath(array)) : path,
           !!array && array === (section === 'dns' ? dnsRules : routeRules));
         if (!location || !array) break;
         if (argument) {
-          error('TEMPLATE_MARKER_ARGUMENT', arrayPath, offset, `${name} 不接受参数`);
+          error('TEMPLATE_MARKER_ARGUMENT', location.path, offset, `${name} 不接受参数`);
           break;
         }
         const rules = array.children ?? [];
@@ -400,5 +403,6 @@ export function readTemplate(source: string): TemplateInspectionResult &
   return { ok: true, value: { versionLine, platforms, proxyGroups, inlineRuleSets,
     dnsRules: insertions.dns, routeRules: insertions.route, platformRestrictions: [...platformRestrictions.values()],
     ecsRules: evaluate && respond ? { evaluate: evaluate.location, respond: respond.location } : null,
-    requiredOutbounds: [...requiredOutbounds.values()] }, diagnostics, root, locate, inlineRuleSetSlots };
+    requiredOutbounds: [...requiredOutbounds.values()] }, diagnostics, root, locate, inlineRuleSetSlots,
+    ruleArrays: { dns: dnsRules, route: routeRules } };
 }

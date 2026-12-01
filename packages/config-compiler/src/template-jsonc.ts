@@ -30,11 +30,12 @@ export function pointer(path: JSONPath): string {
 
 export function nativeRuleOption(rule: Node, name: string): Node | undefined {
   if (rule.type !== 'object') return;
-  // The native JSON decoder also accepts case variants when the caller's Schema allows them.
+  // Match the native decoder's last spelling with Unicode simple case folding.
+  const alias = new RegExp(`^${name}$`, 'iu');
   let value: Node | undefined;
   for (const property of rule.children ?? []) {
     const [key, field] = property.children ?? [];
-    if (key?.value.toLowerCase() === name) value = field;
+    if (key && alias.test(key.value)) value = field;
   }
   return value;
 }

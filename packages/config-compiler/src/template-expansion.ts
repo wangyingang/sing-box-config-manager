@@ -165,10 +165,13 @@ function normalizeDnsRuleFields(rule: Obj): Obj {
 }
 
 function locateSchemaError(
-  path: string, root: Node, preview: Record<'dns' | 'route', TemplateRulePreview[]>, ruleSetOrigins: RuleSetOrigins,
+  path: string, root: Node, preview: Record<'dns' | 'route', TemplateRulePreview[]>, ruleListKeys: Record<'dns' | 'route', string>,
+  ruleSetOrigins: RuleSetOrigins,
 ): { node?: Node; source?: TemplateBusinessRuleSource; templatePath?: string } {
-  const rulePath = /^\/(dns|route)\/rules\/(\d+)(?=\/|$)/.exec(path);
-  const source = rulePath && preview[rulePath[1] === 'dns' ? 'dns' : 'route'][Number(rulePath[2])]?.source;
+  const rulePath = /^\/(dns|route)\/([^/]+)\/(\d+)(?=\/|$)/.exec(path);
+  const section = rulePath?.[1] === 'dns' ? 'dns' : 'route';
+  const source = rulePath && rulePath[2] === ruleListKeys[section]
+    ? preview[section][Number(rulePath[3])]?.source : undefined;
   if (source && source.kind === 'business') return { source };
   const templatePath = rulePath && source
     ? source.location.path + path.slice(rulePath[0].length) : path;
@@ -251,7 +254,7 @@ export function expandTemplate({
       removedEvaluate = nodeAtPointer(parsed.root, evaluatePath);
     }
   }
-  const platformDiagnostics = templatePlatformDiagnostics(parsed.root, parsed.value, parsed.locate, [platform], inactiveRules);
+  const platformDiagnostics = templatePlatformDiagnostics(parsed.ruleArrays, parsed.value, parsed.locate, [platform], inactiveRules);
   diagnostics.push(...platformDiagnostics.filter(diagnostic => diagnostic.severity === 'error'));
   const report = (diagnostic: Diagnostic, business?: TemplateBusinessRuleSource) => {
     if (business) {
@@ -283,9 +286,12 @@ export function expandTemplate({
   const removedTag = removedEvaluate && nativeRuleOption(removedEvaluate, 'tag')?.value;
   const removedResponse = typeof removedTag === 'string' && removedTag ? removedTag : true;
   let hasReplacementResponse = false;
+  const ruleListKeys = { dns: parsed.ruleArrays.dns ? String(getNodePath(parsed.ruleArrays.dns)[1]) : 'rules', route: 'rules' };
   for (const section of ['dns', 'route'] as const) {
-    const options = config[section];
-    const nodes = findNodeAtLocation(parsed.root, [section, 'rules'])?.children;
+    const options = object(config[section]) ? config[section] : undefined;
+    const ruleListKey = ruleListKeys[section];
+    const rules = options?.[ruleListKey];
+    const nodes = parsed.ruleArrays[section]?.children;
     const insertion = section === 'dns' ? parsed.value.dnsRules : parsed.value.routeRules;
     const businessRules = expandBusinessRules(section, businesses, insertion, platform, businessTargets[section], ruleSets.businessTags,
       diagnostic => report(diagnostic, diagnostic.business));
@@ -296,13 +302,13 @@ export function expandTemplate({
         output.push(structuredClone({ ...rule.conditions, ...rule.action }));
       }
     }
-    if (!object(options) || !Array.isArray(options.rules) || !nodes) {
+    if (!options || !Array.isArray(rules) || !nodes) {
       preview[section].push(...businessRules);
       continue;
     }
-    for (const [index, rule] of options.rules.entries()) {
+    for (const [index, rule] of rules.entries()) {
       if (index === insertion?.index) insertBusinesses();
-      const path = `/${section}/rules/${index}`;
+      const path = `/${section}/${ruleListKey}/${index}`;
       if (inactiveRules.has(path)) continue;
       const node = nodes[index];
       if (section === 'dns' && removedEvaluate && !hasReplacementResponse && object(rule)) {
@@ -327,10 +333,10 @@ export function expandTemplate({
         : { conditions: {}, action: {}, source });
       output.push(rule);
     }
-    if (insertion?.index === options.rules.length) insertBusinesses();
+    if (insertion?.index === rules.length) insertBusinesses();
     // With a closed section, show unapplied businesses after all fixed rules.
     if (!insertion) preview[section].push(...businessRules);
-    options.rules = output;
+    options[ruleListKey] = output;
   }
 
   validateDnsDependencies(config, outbounds, preview, report);
@@ -350,7 +356,7 @@ export function expandTemplate({
         const property = issue.code === 'required-property-error' || issue.code === 'additional-property-error'
           ? issue.data.key : undefined;
         const path = issue.data.pointer.replace(/^#/, '') + (typeof property === 'string' ? pointer([property]) : '');
-        const { node, source, templatePath } = locateSchemaError(path, parsed.root, preview, ruleSets.origins);
+        const { node, source, templatePath } = locateSchemaError(path, parsed.root, preview, ruleListKeys, ruleSets.origins);
         if (templatePath !== undefined) invalidTemplatePaths.push(templatePath);
         const location = node ? parsed.locate(path, node.offset) : source?.insertion;
         // Library messages can contain input values, including credentials.
@@ -373,7 +379,8 @@ export function expandTemplate({
   const version = target.version;
   const dns = object(config.dns) ? config.dns : undefined;
   // Keep the analysis tied to the candidate even when a caller edits a preview.
-  const dnsRules = (Array.isArray(dns?.rules) ? dns.rules : []).map((rule, index) => {
+  const exportedDnsRules = dns?.[ruleListKeys.dns];
+  const dnsRules = (Array.isArray(exportedDnsRules) ? exportedDnsRules : []).map((rule, index) => {
     const entry = preview.dns[index];
     return object(rule) ? previewRule(normalizeDnsRuleFields(rule), 'dns', structuredClone(entry.source), target.schema)
       : structuredClone(entry);
@@ -399,7 +406,7 @@ export function expandTemplate({
       inlineRuleSets: structuredClone(objects(route?.rule_set).filter(definition => isInlineRuleSetType(definition.type))),
       dnsServers: structuredClone(objects(object(config.dns) ? config.dns.servers : undefined)) },
     diagnostics,
-    analyzeDns: () => analyzeTemplateDns(dns, dnsRules, analysisDiagnostics,
+    analyzeDns: () => analyzeTemplateDns(dns, dnsRules, `/dns/${ruleListKeys.dns}`, analysisDiagnostics,
       { declarations: route?.rule_set, conflicts: analysisConflicts }),
     analyzeRoute: () => analyzeTemplateRoute(structuredClone(routeRules), structuredClone(analysisDiagnostics),
       outboundTypes, fallback, { unavailable: unavailableRuleSets, conflicts: analysisConflicts }),
