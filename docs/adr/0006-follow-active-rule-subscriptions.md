@@ -4,6 +4,8 @@ status: partially superseded by Rule Set Pipeline ADR 0001
 
 # Recipe 自动跟随已激活的系统规则版本
 
+**2026-12-01 重构决定（已确认，待实现）**：沿用稳定规则地址和客户端原生更新。Rule Set Pipeline 负责生成并交付规则文件；配置管理系统提供可选目录、稳定 SRS 地址和匹配用途。Compiler 根据最终配置校验实际引用与用途，只生成能确认被引用的规则集声明。业务出口、DNS 服务器和规则集下载客户端由配置侧决定。原文沿用的节点、模板和平台固定引用约定，按 [0001](0001-shared-node-revisions.md)、[0003](0003-profile-bound-recipes.md)、[0004](0004-recipe-controls-preset-order.md) 的重构决定理解。
+
 2026-11-23 更新：正式 Pipeline 为每个规则集交付一份 JSON/SRS 产物，交付记录中的 `subscription.schemaVersion: 3` 标识两种格式的稳定入口。可信宿主在 Rule Subscription v2 中声明用途与能力，Compiler 在生成和交付配置时校验这些声明。下文关于 Pipeline 在激活时校验用途的描述属于早期设计。
 
 2026-11-16 更新：本 ADR 的稳定订阅、Compiler 边界与客户端原生更新决定继续有效。下述显式激活、旧操作入口及人工暂停安排已由 [Rule Set Pipeline ADR 0001](../../packages/rule-set-pipeline/docs/adr/0001-configuration-driven-rule-operations.md) 和 [Spec #84](https://github.com/wangyingang/sing-box-config-manager/issues/84) 替代；原文保留设计背景，不作为当前命令指南。
