@@ -68,9 +68,11 @@ type CoverageBlocker = { coveringRule: number | undefined };
 type Responses = ReadonlyMap<string | null, TemplateDnsQuery>;
 // Each alternative is a conjunction of factors. The predicate matches if any alternative matches.
 type Alternatives = readonly (readonly string[])[];
-type Trace = { previous?: Trace } & (
-  | { step: Extract<TemplateDnsStep, { kind: 'match' }>; alternatives: Alternatives; missedDomains?: readonly string[] }
-  | { step: Extract<TemplateDnsStep, { kind: 'evaluate' }>; alternatives?: never; missedDomains?: never }
+type Trace = { previous?: Trace; inferred?: boolean } & (
+  | { step: Extract<TemplateDnsStep, { kind: 'match' }>; alternatives: Alternatives;
+      /** A hit restricts the request to these exact domains. A miss rules them out. */
+      domains?: ReadonlySet<string> }
+  | { step: Extract<TemplateDnsStep, { kind: 'evaluate' }>; alternatives?: never }
 );
 type Walk = { rule: number; responses: Responses; trace?: Trace };
 
@@ -153,26 +155,40 @@ function predicateAlternatives(
   return [predicateFactors(predicate, rule, conflicts)];
 }
 
-function knownMatch(alternatives: Alternatives, exactDomains: readonly string[] | undefined, trace?: Trace): boolean | undefined {
+function someDomain(domains: ReadonlySet<string>, test: (domain: string) => boolean): boolean {
+  for (const domain of domains) if (test(domain)) return true;
+  return false;
+}
+
+function knownDomainMatch(
+  domains: ReadonlySet<string>, hits: readonly ReadonlySet<string>[], misses: readonly ReadonlySet<string>[],
+): boolean | undefined {
+  // Any hit bounds the original question to a finite set. Intersect all hits and subtract all misses.
+  const bound = hits.length ? hits.reduce((smallest, hit) => hit.size < smallest.size ? hit : smallest) : undefined;
+  const possible = (domain: string) => hits.every(hit => hit.has(domain)) && misses.every(miss => !miss.has(domain));
+  const candidates = bound && bound.size < domains.size ? bound : domains;
+  if (!someDomain(candidates, domain => domains.has(domain) && possible(domain))) return false;
+  if (bound && !someDomain(bound, domain => !domains.has(domain) && possible(domain))) return true;
+}
+
+function knownMatch(alternatives: Alternatives, exactDomains: ReadonlySet<string> | undefined, trace?: Trace): boolean | undefined {
   const implies = (a: readonly string[], b: readonly string[]) => b.every(factor => a.includes(factor));
-  const remainingDomains = exactDomains && new Set(exactDomains);
+  const hits: ReadonlySet<string>[] = [];
+  const misses: ReadonlySet<string>[] = [];
   let possible = alternatives;
   for (let prior = trace; prior; prior = prior.previous) {
     const previous = prior.alternatives;
     if (!previous) continue;
+    if (exactDomains && prior.domains?.size) (prior.step.matched ? hits : misses).push(prior.domains);
     if (prior.step.matched) {
       if (previous.every(a => alternatives.some(b => implies(a, b)))) return true;
     } else {
       // Missing an OR means every alternative missed, including the independently known ones.
       possible = possible.filter(a => !previous.some(b => implies(a, b)));
       if (!possible.length) return false;
-      // Keep domain lists intact in the factors so guarded rules can still use the same predicate.
-      if (remainingDomains && prior.missedDomains) {
-        for (const domain of prior.missedDomains) remainingDomains.delete(domain);
-        if (!remainingDomains.size) return false;
-      }
     }
   }
+  if (exactDomains && (hits.length || misses.length)) return knownDomainMatch(exactDomains, hits, misses);
 }
 
 function ruleErrors(rule: TemplateRulePreview, finalPath: string, diagnostics: readonly TemplateExpansionDiagnostic[]) {
@@ -329,10 +345,17 @@ function* walkDnsRules(
   unreachable: ReadonlySet<number>,
 ): IterableIterator<TemplateDnsBranch> {
   const pending: Walk[] = [{ rule: 0, responses: new Map() }];
+  const domainFacts = entries.map(({ exactDomains, errors, coverage }) => {
+    const onHit = exactDomains && new Set(exactDomains);
+    // A miss also rules out domains sufficient to match one arm of an invalid OR.
+    const onMiss = onHit ?? (errors.length && coverage !== true
+      ? new Set([...coverage.values()].filter(domain => domain !== undefined)) : undefined);
+    return { onHit, onMiss };
+  });
 
   function branch(outcome: TemplateDnsOutcome, trace?: Trace): TemplateDnsBranch {
     const steps: TemplateDnsStep[] = [];
-    for (let entry = trace; entry; entry = entry.previous) steps.push(entry.step);
+    for (let entry = trace; entry; entry = entry.previous) if (!entry.inferred) steps.push(entry.step);
     return structuredClone({ steps: steps.reverse(), outcome });
   }
 
@@ -358,21 +381,23 @@ function* walkDnsRules(
       predicate = typeof predicate === 'boolean' ? unresolved
         : { kind: 'logical', mode: 'or', invert: false, rules: [predicate, unresolved] };
     }
-    const alternatives = typeof predicate === 'boolean' ? undefined : predicateAlternatives(predicate, rule, conflicts);
-    const { exactDomains, coverage } = entry;
-    const matches = alternatives ? knownMatch(alternatives, exactDomains, trace) : predicate;
-    if (matches === false) {
+    if (predicate === false) {
       pending.push({ ...next, trace });
       continue;
     }
-    if (matches === undefined && alternatives && typeof predicate !== 'boolean') {
-      // A miss rules out every domain that was sufficient to match, including one arm of an invalid OR.
-      const missedDomains = entry.errors.length && coverage !== true
-        ? [...coverage.values()].filter(domain => domain !== undefined) : exactDomains;
-      pending.push({ ...next, trace: {
-        previous: trace, alternatives, missedDomains, step: { kind: 'match', rule, predicate, matched: false },
-      } });
-      trace = { previous: trace, alternatives, step: { kind: 'match', rule, predicate, matched: true } };
+    if (typeof predicate !== 'boolean') {
+      const alternatives = predicateAlternatives(predicate, rule, conflicts);
+      const { onHit, onMiss } = domainFacts[rule];
+      const matches = knownMatch(alternatives, onHit, trace);
+      // Keep inferred predicates available to later rules without adding a redundant public match step.
+      const fact = { previous: trace, alternatives, inferred: matches !== undefined };
+      if (matches !== true) {
+        pending.push({ ...next, trace: {
+          ...fact, domains: onMiss, step: { kind: 'match', rule, predicate, matched: false },
+        } });
+        if (matches === false) continue;
+      }
+      trace = { ...fact, domains: onHit, step: { kind: 'match', rule, predicate, matched: true } };
     }
     if (entry.errors.length) {
       yield branch({ kind: 'invalid-rule', rule, diagnostics: entry.errors }, trace);
