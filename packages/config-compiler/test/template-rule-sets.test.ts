@@ -280,6 +280,47 @@ test('prunes unused tag collisions and required outbound references before valid
   assert.equal(collision.line, undefined);
 });
 
+test('reports the Android platform for a rule-set download detour and requires a selection only there', () => {
+  const template = `// @sing-box-version 1.14
+{
+  "route": {
+    "rules": [
+      // @platforms android
+      { "rule_set": "android-sites", "action": "reject" }
+    ],
+    "rule_set": [
+      // @platforms android
+      { "type": "remote", "tag": "android-sites", "format": "binary", "url": "https://rules.example/android.srs",
+        "http_client": {
+          // @require-outbound
+          "detour": "download-proxy"
+        }
+      }
+    ]
+  }
+}`;
+  const path = '/route/rule_set/0/http_client/detour';
+  const inspection = inspectTemplate(template);
+  assert.ok(inspection.ok, JSON.stringify(inspection.diagnostics));
+  assert.deepEqual(inspection.value.requiredOutbounds, [{
+    name: 'download-proxy', status: 'pending',
+    references: [{ location: { path, line: 13, column: 11 }, platforms: ['android'] }],
+  }]);
+
+  const input = { template, target, userOutbounds: [{ type: 'socks', tag: 'proxy', server: '192.0.2.1', server_port: 1080 }] };
+  const windows = exported({ ...input, platform: 'windows' });
+  assert.deepEqual(windows.route.rule_set, []);
+
+  const android = { ...input, platform: 'android' } as const;
+  const pending = expandTemplate(android).exportConfig();
+  assert.equal(pending.ok, false);
+  assert.ok(pending.diagnostics.some(diagnostic => diagnostic.code === 'TEMPLATE_OUTBOUND_REQUIRED'
+    && diagnostic.path === path && 'line' in diagnostic && diagnostic.line === 13));
+
+  const selected = exported({ ...android, outboundSelections: { 'download-proxy': 'proxy' } });
+  assert.equal(selected.route.rule_set[0].http_client.detour, 'proxy');
+});
+
 test('distinguishes a fixed download detour from a required outbound using the same template value', () => {
   const duplicateDownloads = `[
       { "type": "remote", "tag": "github", "url": "${github.url}", "http_client": { "detour": "direct" } },

@@ -385,8 +385,11 @@ export function readTemplate(source: string): TemplateInspectionResult &
       required = { name, status: 'pending', references: [] };
       requiredOutbounds.set(name, required);
     }
-    const rulePlatforms = owner.parent === routeRules ? platformRestrictions.get(owner)?.platforms : undefined;
-    required.references.push({ location, platforms: intersectPlatforms(platforms, rulePlatforms) });
+    // A platform marker can be on the owner or on an enclosing rule-set declaration.
+    let ancestor: Node | undefined = owner;
+    while (ancestor && !platformRestrictions.has(ancestor)) ancestor = ancestor.parent;
+    const restriction = ancestor && platformRestrictions.get(ancestor);
+    required.references.push({ location, platforms: intersectPlatforms(platforms, restriction?.platforms) });
   }
 
   if (!versionDeclared) error('TEMPLATE_VERSION_REQUIRED', '', root.offset, '文件头缺少 @sing-box-version');
