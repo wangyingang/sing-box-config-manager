@@ -54,16 +54,16 @@ export type TemplateDnsAnalysis =
   | { status: 'analyzed'; rules: readonly TemplateRulePreview[]; coverage: readonly TemplateDnsCoverage[];
       branches(): IterableIterator<TemplateDnsBranch> };
 
-type DnsRule = TemplateRulePreview & {
+type DnsRule = TemplateRulePreview & CoverageProof & {
   errors: readonly TemplateExpansionDiagnostic[];
   missingPublicRuleSet: boolean;
-  coverage: ProvenCoverage;
   exactDomains?: readonly string[];
   option?: 'race' | 'speculative';
 };
-type CoverageMatch = true | { field: 'domain' | 'domain_suffix' | 'rule_set'; values: readonly string[] };
 // The keys prove matches. Values retain exact domains for pruning later branches after a miss.
 type ProvenCoverage = true | ReadonlyMap<string, string | undefined>;
+// An unrecognized OR arm leaves the known keys sufficient but not exhaustive.
+type CoverageProof = { coverage: ProvenCoverage; exhaustiveCoverage: boolean };
 type CoverageBlocker = { coveringRule: number | undefined };
 type Responses = ReadonlyMap<string | null, TemplateDnsQuery>;
 // Each alternative is a conjunction of factors. The predicate matches if any alternative matches.
@@ -74,8 +74,9 @@ type Trace = { previous?: Trace } & (
 );
 type Walk = { rule: number; responses: Responses; trace?: Trace };
 
-const listConditions = new Set(['domain', 'domain_suffix', 'domain_keyword', 'domain_regex', 'query_type',
-  'response_rcode', 'rule_set']);
+const domainConditions = new Set(['domain', 'domain_suffix', 'domain_keyword', 'domain_regex']);
+const listConditions = new Set([...domainConditions, 'query_type', 'response_rcode', 'rule_set']);
+const unknownCoverage: CoverageProof = { coverage: new Map(), exhaustiveCoverage: false };
 const enabledOnlyConditions = new Set([
   'query_dnssec', 'source_ip_is_private', 'ip_is_private', 'ip_accept_any', 'network_is_expensive', 'network_is_constrained',
 ]);
@@ -184,48 +185,54 @@ function ruleErrors(rule: TemplateRulePreview, finalPath: string, diagnostics: r
   });
 }
 
-function coverageMatch(conditions: Obj): CoverageMatch | undefined {
+function nativeCoverage(conditions: Obj): CoverageProof {
   const { type, invert, match_response: matchResponse, ...other } = conditions;
   if ((type !== undefined && type !== '' && type !== 'default') || (invert !== undefined && invert !== false)
-    || (matchResponse !== undefined && matchResponse !== false)) return;
+    || (matchResponse !== undefined && matchResponse !== false)) return unknownCoverage;
   const fields = Object.entries(other).filter(isEnabledCondition);
-  if (!fields.length) return true;
-  if (fields.length !== 1) return;
-  const [[field, value]] = fields;
-  if (field !== 'domain' && field !== 'domain_suffix' && field !== 'rule_set') return;
-  const values = Array.isArray(value) ? value : [value];
-  if (values.length && values.every((item): item is string => typeof item === 'string' && item !== '')) {
-    return { field, values };
+  if (!fields.length) return { coverage: true, exhaustiveCoverage: true };
+  const coverage = new Map<string, string | undefined>();
+  for (const [field, input] of fields) {
+    // Native domain matchers form one OR group. A rule set mixed with other fields has different semantics.
+    if (!domainConditions.has(field) && !(field === 'rule_set' && fields.length === 1)) return unknownCoverage;
+    const values = Array.isArray(input) ? input : [input];
+    if (!values.length) return unknownCoverage;
+    for (const value of values) {
+      if (typeof value !== 'string' || !value) return unknownCoverage;
+      coverage.set(canonical({ [field]: value }), field === 'domain' ? value : undefined);
+    }
   }
+  return { coverage, exhaustiveCoverage: true };
 }
 
-function coverageKeys(match: CoverageMatch | undefined): ProvenCoverage {
-  if (match === true) return true;
-  if (!match) return new Map();
-  const { field, values } = match;
-  // Exact domains can be covered individually. For other matchers, prove only identical conditions.
-  return field === 'domain'
-    ? new Map(values.map(value => [canonical({ domain: value }), value]))
-    : new Map([[canonical({ [field]: values }), undefined]]);
+function exactRequestDomains({ coverage, exhaustiveCoverage }: CoverageProof): readonly string[] | undefined {
+  if (!exhaustiveCoverage || coverage === true || !coverage.size) return;
+  const domains = [...coverage.values()];
+  return domains.every(domain => domain !== undefined) ? domains : undefined;
 }
 
-function provenCoverage(predicate: boolean | TemplateDnsPredicate): ProvenCoverage {
-  if (predicate === true) return true;
-  if (predicate === false) return new Map();
-  if (predicate.kind === 'native') return coverageKeys(coverageMatch(predicate.conditions));
-  if (predicate.invert) return new Map();
+function provenCoverage(predicate: boolean | TemplateDnsPredicate): CoverageProof {
+  if (typeof predicate === 'boolean') return { coverage: predicate ? true : new Map(), exhaustiveCoverage: true };
+  if (predicate.kind === 'native') return nativeCoverage(predicate.conditions);
+  if (predicate.invert) return unknownCoverage;
 
   const children = predicate.rules.map(provenCoverage);
-  const conditional = children.filter(child => child !== true);
+  const conditional = children.map(child => child.coverage).filter(child => child !== true);
   if (predicate.mode === 'or') {
-    return children.includes(true) ? true : new Map(conditional.flatMap(child => [...child]));
+    if (conditional.length < children.length) return { coverage: true, exhaustiveCoverage: true };
+    return { coverage: new Map(conditional.flatMap(child => [...child])),
+      exhaustiveCoverage: children.every(child => child.exhaustiveCoverage) };
   }
   const [first] = conditional;
-  return first ? new Map([...first].filter(([key]) => conditional.every(child => child.has(key)))) : true;
+  if (!first) return { coverage: true, exhaustiveCoverage: true };
+  // Shared keys suffice for an AND. Different matchers can also overlap at runtime.
+  return { coverage: new Map([...first].filter(([key]) => conditional.every(child => child.has(key)))),
+    exhaustiveCoverage: false };
 }
 
-function describeCoverage(rules: readonly DnsRule[], servers: readonly Obj[]): TemplateDnsCoverage[] {
+function describeCoverage(rules: readonly DnsRule[], servers: readonly Obj[]) {
   const coverage: TemplateDnsCoverage[] = [];
+  const unreachable = new Set<number>();
   const blocked = new Map<string, CoverageBlocker>();
   const noResponses: Responses = new Map();
   let unconditionalBlocker: CoverageBlocker | undefined;
@@ -236,11 +243,14 @@ function describeCoverage(rules: readonly DnsRule[], servers: readonly Obj[]): T
     const { coverage: match, source, errors } = rule;
     const unconditional = match === true && !rule.missingPublicRuleSet;
     const keys = match === true ? [] : [...match.keys()];
-    if (!unconditional && !keys.length) continue;
     const outcome = finishRule(index, rule, noResponses);
     const invalid = errors.length > 0;
-    if (!invalid && source.kind === 'business' && keys.length) {
-      const coveringRuleIndexes = keys.map(key => (blocked.get(key) ?? unconditionalBlocker)?.coveringRule);
+    if (!invalid && source.kind === 'business') {
+      const blockers = keys.map(key => blocked.get(key) ?? unconditionalBlocker);
+      if (!rule.exhaustiveCoverage) blockers.push(unconditionalBlocker);
+      // Invalid rules also stop their matching paths, even though they cannot be cited as covering rules.
+      if (blockers.length && blockers.every(blocker => blocker !== undefined)) unreachable.add(index);
+      const coveringRuleIndexes = blockers.map(blocker => blocker?.coveringRule);
       const by = [...new Set(coveringRuleIndexes.flatMap(rule => rule === undefined ? [] : [rule]))].sort((a, b) => a - b);
       if (by.length) {
         const kind = coveringRuleIndexes.includes(undefined) ? 'partial' : 'full';
@@ -262,7 +272,7 @@ function describeCoverage(rules: readonly DnsRule[], servers: readonly Obj[]): T
       for (const key of keys) if (!blocked.has(key)) blocked.set(key, blocker);
     }
   }
-  return coverage;
+  return { coverage, unreachable };
 }
 
 function finishRule(rule: number, entry: DnsRule, responses: Responses): TemplateDnsOutcome {
@@ -302,20 +312,21 @@ export function analyzeTemplateDns(
       ...ruleSetConflictDiagnostics(rule.source, tags, conflicts),
       ...new Set(tags.flatMap(tag => invalidRuleSets.get(tag) ?? []))];
     const missingPublicRuleSet = errors.some(error => error.code === 'PUBLIC_RULE_SET_UNKNOWN');
-    const simpleMatch = coverageMatch(rule.conditions);
-    return { ...rule, errors, missingPublicRuleSet,
-      coverage: errors.length ? provenCoverage(match(rule.conditions)) : coverageKeys(simpleMatch),
-      exactDomains: !missingPublicRuleSet && simpleMatch !== true && simpleMatch?.field === 'domain' ? simpleMatch.values : undefined,
+    const proof = provenCoverage(match(rule.conditions));
+    return { ...rule, errors, missingPublicRuleSet, ...proof,
+      exactDomains: missingPublicRuleSet ? undefined : exactRequestDomains(proof),
       option: race === true ? 'race' : speculative === true ? 'speculative' : undefined };
   });
+  const { coverage, unreachable } = describeCoverage(entries, servers);
   return {
-    status: 'analyzed', rules: structuredClone(rules), coverage: structuredClone(describeCoverage(entries, servers)),
-    branches: () => walkDnsRules(entries, responseTag(final), conflicts),
+    status: 'analyzed', rules: structuredClone(rules), coverage: structuredClone(coverage),
+    branches: () => walkDnsRules(entries, responseTag(final), conflicts, unreachable),
   };
 }
 
 function* walkDnsRules(
   entries: readonly DnsRule[], defaultServer: string | null, conflicts: RuleSetConflicts,
+  unreachable: ReadonlySet<number>,
 ): IterableIterator<TemplateDnsBranch> {
   const pending: Walk[] = [{ rule: 0, responses: new Map() }];
 
@@ -337,6 +348,10 @@ function* walkDnsRules(
     }
 
     const next = { rule: rule + 1, responses };
+    if (unreachable.has(rule)) {
+      pending.push({ ...next, trace });
+      continue;
+    }
     let predicate = match(entry.conditions, responses);
     if (entry.missingPublicRuleSet) {
       const unresolved: TemplateDnsPredicate = { kind: 'native', conditions: {}, unresolvedRuleSets: true };
