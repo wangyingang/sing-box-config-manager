@@ -2,6 +2,7 @@ import ipaddr from 'ipaddr.js';
 import { compileSchema } from 'json-schema-library';
 import { findNodeAtLocation, getNodePath, getNodeValue, type Node } from 'jsonc-parser';
 import { object, objects } from './json.js';
+import { analyzeTemplateDns, type TemplateDnsAnalysis } from './template-dns-analysis.js';
 import { appendDnsServers, preserveImplicitDnsDefault, validateDnsDependencies } from './template-dns.js';
 import { isTargetPlatform, type TargetPlatform } from './target-platform.js';
 import { expandBusinessRules, type TemplateBusiness, type TemplateBusinessRuleSource } from './template-businesses.js';
@@ -54,6 +55,7 @@ export interface TemplateExpansion {
     inlineRuleSets: readonly Obj[];
   };
   diagnostics: readonly TemplateExpansionDiagnostic[];
+  analyzeDns(): TemplateDnsAnalysis;
   exportConfig(): TemplateExportResult;
 }
 
@@ -121,7 +123,9 @@ function nativeActionProperties(schema: unknown, section: 'dns' | 'route', actio
   }
 }
 
-function previewRule(rule: Obj, section: 'dns' | 'route', location: TemplateLocation, schema: unknown): TemplateRulePreview {
+function previewRule(
+  rule: Obj, section: 'dns' | 'route', source: TemplateRulePreview['source'], schema: unknown,
+): TemplateRulePreview {
   const action = rule.action === undefined || rule.action === '' ? 'route' : rule.action;
   const properties = nativeActionProperties(schema, section, action);
   const direct = section === 'route' && action === 'direct';
@@ -135,8 +139,17 @@ function previewRule(rule: Obj, section: 'dns' | 'route', location: TemplateLoca
   return {
     conditions: Object.fromEntries(entries.filter(([key]) => !isAction(key))),
     action: { ...Object.fromEntries(entries.filter(([key]) => isAction(key))), action },
-    source: { kind: 'template', location },
+    source,
   };
+}
+
+function normalizeDnsRuleFields(rule: Obj): Obj {
+  // Native option names are case insensitive. Keep the original spellings in export and source locations.
+  const normalized = Object.fromEntries(Object.entries(rule).map(([key, value]) => [key.toLowerCase(), value]));
+  if (normalized.type === 'logical' && Array.isArray(normalized.rules)) {
+    normalized.rules = normalized.rules.map(child => object(child) ? normalizeDnsRuleFields(child) : child);
+  }
+  return normalized;
 }
 
 function locateSchemaError(
@@ -188,6 +201,7 @@ export function expandTemplate({
   if (!parsed.ok) return {
     preview: { ...preview, dnsServers: [], inlineRuleSets: [], outbounds: [], defaultOutbound: null, requiredOutbounds: [] },
     diagnostics,
+    analyzeDns: () => ({ status: 'unavailable', diagnostics: structuredClone(diagnostics) }),
     exportConfig: () => ({ ok: false, diagnostics }),
   };
 
@@ -287,9 +301,9 @@ export function expandTemplate({
           if (field.toLowerCase() === 'remove_client_subnet' && rule[field] === true) delete rule[field];
         }
       }
-      const location = parsed.locate(path, node.offset);
-      preview[section].push(object(rule) ? previewRule(rule, section, location, target.schema)
-        : { conditions: {}, action: {}, source: { kind: 'template', location } });
+      const source = { kind: 'template' as const, location: parsed.locate(path, node.offset) };
+      preview[section].push(object(rule) ? previewRule(rule, section, source, target.schema)
+        : { conditions: {}, action: {}, source });
       output.push(rule);
     }
     if (insertion?.index === options.rules.length) insertBusinesses();
@@ -332,12 +346,21 @@ export function expandTemplate({
 
   const allowed = !diagnostics.some(diagnostic => diagnostic.severity === 'error');
   const version = target.version;
+  const dns = object(config.dns) ? config.dns : undefined;
+  // Keep the analysis tied to the candidate even when a caller edits a preview.
+  const dnsRules = (Array.isArray(dns?.rules) ? dns.rules : []).map((rule, index) => {
+    const entry = preview.dns[index];
+    return object(rule) ? previewRule(normalizeDnsRuleFields(rule), 'dns', structuredClone(entry.source), target.schema)
+      : structuredClone(entry);
+  });
+  const analysisDiagnostics = structuredClone(diagnostics);
   return {
     preview: { ...preview, ...outbounds.preview,
       inlineRuleSets: structuredClone(objects(object(config.route) ? config.route.rule_set : undefined)
         .filter(definition => isInlineRuleSetType(definition.type))),
       dnsServers: structuredClone(objects(object(config.dns) ? config.dns.servers : undefined)) },
     diagnostics,
+    analyzeDns: () => analyzeTemplateDns(dns, dnsRules, analysisDiagnostics),
     exportConfig: () => allowed ? { ok: true, value: { json: JSON.stringify(config), version }, diagnostics } : { ok: false, diagnostics },
   };
 }
