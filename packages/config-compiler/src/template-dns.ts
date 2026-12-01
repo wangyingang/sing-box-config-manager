@@ -9,7 +9,8 @@ import type { Diagnostic, Json, Obj } from './types.js';
 type Report = (diagnostic: Diagnostic) => void;
 type DependencyTarget = { to: TemplateResource; path: string; tag: string };
 type ResolveDependency = DependencyTarget & { kind: 'resolve'; subject?: string };
-type Dependency = ResolveDependency | (DependencyTarget & { kind: 'detour' | 'member' });
+type OutboundLink = DependencyTarget & { kind: 'detour' | 'member' };
+type Dependency = ResolveDependency | OutboundLink;
 
 const remoteDnsTypes = new Set(['udp', 'tcp', 'tls', 'https', 'quic', 'h3']);
 
@@ -103,6 +104,7 @@ export function validateDnsDependencies(
 
   const graph = new Map<TemplateResource, Dependency[]>();
   const directResolvers = new Map<TemplateResource, ResolveDependency>();
+  const unresolvedDetours: { link: OutboundLink; subject: string }[] = [];
   for (const [tag, outbound] of outbounds) {
     const dependencies: Dependency[] = [];
     graph.set(outbound, dependencies);
@@ -110,7 +112,8 @@ export function validateDnsDependencies(
     const hasDialer = isOutboundReferenceField([...path, 'detour'], definition.type, undefined, undefined);
     const ownResolver = hasDialer && resolver(definition.domain_resolver, pointer([...path, 'domain_resolver']));
     const ownServer = ownResolver && findServer(ownResolver.tag, ownResolver.path);
-    if (hasDialer && (definition.type === 'direct' || serverIsDomain(definition.server))) {
+    const hostname = hasDialer && serverIsDomain(definition.server);
+    if (hasDialer && (definition.type === 'direct' || hostname)) {
       // A detour can pass the domain upstream. Only an explicit local resolver resolves it on this dialer.
       const configured = ownResolver || (!definition.detour && defaultResolver) || undefined;
       const server = ownResolver ? ownServer : defaultServer;
@@ -128,7 +131,12 @@ export function validateDnsDependencies(
     }
     for (const edge of outboundDependencies.get(tag) ?? []) {
       const to = outbounds.get(edge.tag);
-      if (to) dependencies.push({ ...edge, to });
+      if (!to) continue;
+      const link = { ...edge, to };
+      dependencies.push(link);
+      if (edge.kind === 'detour' && hostname && !ownResolver) {
+        unresolvedDetours.push({ link, subject: tag });
+      }
     }
   }
   const startup = new Map<TemplateResource, Dependency[]>();
@@ -150,12 +158,13 @@ export function validateDnsDependencies(
     }
     const tag = definition.detour;
     if (remote && typeof tag === 'string' && tag) {
-      const outbound = outbounds.get(tag);
-      if (!outbound) continue;
-      const to = !configured && serverIsDomain(definition.server)
-        ? forwardDnsDomain(outbound, `${serverTag} 的服务器域名`, graph, directResolvers)
-        : outbound;
-      dependencies.push({ tag, to, kind: 'detour', path: pointer([...path, 'detour']) });
+      const to = outbounds.get(tag);
+      if (!to) continue;
+      const link: OutboundLink = { tag, to, kind: 'detour', path: pointer([...path, 'detour']) };
+      dependencies.push(link);
+      if (!configured && serverIsDomain(definition.server)) {
+        unresolvedDetours.push({ link, subject: `${serverTag} 的服务器域名` });
+      }
     }
   }
   visitCycles(startup, cycle => {
@@ -163,22 +172,57 @@ export function validateDnsDependencies(
     report({ severity: 'error', code: 'DNS_DEPENDENCY_CYCLE', path: cycle[0].edge.path,
       message: `DNS 服务器启动依赖循环：${path}` });
   });
-  visitCycles(graph, cycle => reportRuntimeCycle(cycle, report));
+  const contextualGroups = new Set<TemplateResource['path']>();
+  if (unresolvedDetours.length && directResolvers.size) {
+    const withDirectResolver = resourcesReachingDirectResolver(graph, directResolvers.keys());
+    for (const { link, subject } of unresolvedDetours) {
+      link.to = forwardDomain(link.to, subject, graph, directResolvers, withDirectResolver, contextualGroups);
+    }
+  }
+  const reported = new Set<string>();
+  visitCycles(graph, cycle => reportRuntimeCycle(cycle, diagnostic => {
+    const key = JSON.stringify([diagnostic.path, diagnostic.message]);
+    if (!reported.has(key)) {
+      reported.add(key);
+      report(diagnostic);
+    }
+  }), contextualGroups);
 }
 
-function forwardDnsDomain(
+function resourcesReachingDirectResolver(
+  graph: Map<TemplateResource, Dependency[]>, directOutbounds: Iterable<TemplateResource>,
+) {
+  const parents = new Map<TemplateResource, TemplateResource[]>();
+  for (const [group, edges] of graph) {
+    for (const edge of edges) {
+      if (edge.kind !== 'member') continue;
+      const groups = parents.get(edge.to) ?? [];
+      groups.push(group);
+      parents.set(edge.to, groups);
+    }
+  }
+  const reachable = new Set(directOutbounds);
+  for (const resource of reachable) {
+    for (const parent of parents.get(resource) ?? []) reachable.add(parent);
+  }
+  return reachable;
+}
+
+function forwardDomain(
   outbound: TemplateResource, subject: string, graph: Map<TemplateResource, Dependency[]>,
-  directResolvers: Map<TemplateResource, ResolveDependency>,
+  directResolvers: Map<TemplateResource, ResolveDependency>, withDirectResolver: Set<TemplateResource>,
+  contextualGroups: Set<TemplateResource['path']>,
 ) {
   // Groups forward the destination unchanged. Only a direct member needs its DNS hostname;
   // a proxy dials its own server, so its existing dependencies already apply.
   const forwarded = new Map<TemplateResource, TemplateResource>();
   function forward(resource: TemplateResource): TemplateResource {
+    if (!withDirectResolver.has(resource)) return resource;
     const previous = forwarded.get(resource);
     if (previous) return previous;
     const resolve = directResolvers.get(resource);
     const members = graph.get(resource)?.filter(edge => edge.kind === 'member') ?? [];
-    if (!resolve && !members.length) return resource;
+    if (members.length) contextualGroups.add(resource.path);
 
     const destination = { ...resource };
     forwarded.set(resource, destination);
@@ -206,11 +250,7 @@ function reportRuntimeCycle(cycle: Step[], report: Report) {
   const selections = new Map<string, string>();
   for (const { from, edge } of ordered) {
     if (edge.kind !== 'member') continue;
-    const group = String(resourceTag(from));
-    const member = selections.get(group);
-    // A group's destination-specific copies must choose the same member on a cycle.
-    if (member !== undefined && member !== edge.tag) return;
-    selections.set(group, edge.tag);
+    selections.set(String(resourceTag(from)), edge.tag);
   }
   const choices = [...selections].map(([group, member]) => `代理组 ${group} 选择成员 ${member}`);
   const steps = ordered.flatMap(({ from, edge }, index) => edge.kind === 'resolve'
@@ -222,25 +262,37 @@ function reportRuntimeCycle(cycle: Step[], report: Report) {
     message: `DNS 依赖循环${choices.length ? `（${choices.join('，')}时）` : ''}：${description}` });
 }
 
-function visitCycles(graph: Map<TemplateResource, Dependency[]>, onCycle: (cycle: Step[]) => void) {
+function visitCycles(
+  graph: Map<TemplateResource, Dependency[]>, onCycle: (cycle: Step[]) => void,
+  contextualGroups: ReadonlySet<TemplateResource['path']> = new Set(),
+) {
   const active = new Map<TemplateResource, number>();
-  const checked = new Set<TemplateResource>();
+  const checked = new Map<TemplateResource, Set<string>>();
   const trace: Step[] = [];
+  const selections = new Map<string, string>();
 
   function visit(from: TemplateResource) {
+    // Only groups with hostname-specific copies can recur under a different destination.
+    const context = selections.size ? JSON.stringify([...selections].sort()) : '';
+    const checkedContexts = checked.get(from) ?? new Set<string>();
+    if (checkedContexts.has(context)) return;
+    checked.set(from, checkedContexts);
+    checkedContexts.add(context);
     active.set(from, trace.length);
     for (const edge of graph.get(from) ?? []) {
+      const group = edge.kind === 'member' && contextualGroups.has(from.path) ? pointer(from.path) : undefined;
+      const selected = group === undefined ? undefined : selections.get(group);
+      if (selected !== undefined && selected !== edge.tag) continue;
+      if (group !== undefined) selections.set(group, edge.tag);
       trace.push({ from, edge });
       const start = active.get(edge.to);
       if (start !== undefined) onCycle(trace.slice(start));
-      else if (!checked.has(edge.to)) visit(edge.to);
+      else visit(edge.to);
       trace.pop();
+      if (group !== undefined && selected === undefined) selections.delete(group);
     }
     active.delete(from);
-    checked.add(from);
   }
 
-  for (const resource of graph.keys()) {
-    if (!checked.has(resource)) visit(resource);
-  }
+  for (const resource of graph.keys()) visit(resource);
 }

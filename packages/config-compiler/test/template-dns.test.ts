@@ -202,3 +202,46 @@ test('carries a DNS destination hostname through nested groups to a direct membe
   });
   assert.ok(fixed.exportConfig().ok, JSON.stringify(fixed.diagnostics));
 });
+
+test('reports the consistent member choice after a different traversal path reaches the same proxy', () => {
+  const expansion = expandTemplate({
+    ...input,
+    template: '// @sing-box-version 1.14\n{"outbounds":[{"type":"direct","tag":"direct","domain_resolver":"d0"}]}',
+    userOutbounds: [
+      { type: 'socks', tag: 'A', server: 'a.example', server_port: 1080, domain_resolver: 'd1' },
+      { type: 'socks', tag: 'B', server: 'b.example', server_port: 1080, domain_resolver: 'd1' },
+      { type: 'selector', tag: 'egress', outbounds: ['direct', 'B'] },
+    ],
+    userDnsServers: [
+      { type: 'https', tag: 'd0', server: '192.0.2.53', detour: 'egress' },
+      { type: 'https', tag: 'd1', server: 'dns.example', detour: 'egress' },
+    ],
+  });
+  assert.equal(expansion.exportConfig().ok, false);
+  const cycles = expansion.diagnostics.filter(diagnostic => diagnostic.code === 'DNS_DEPENDENCY_CYCLE');
+  assert.ok(cycles.some(cycle => /选择成员 B.*解析 B → 查询 d1 → 经 egress 发送 → 经 B 发送/.test(cycle.message)));
+  assert.ok(cycles.every(cycle => !/选择成员 direct.*选择成员 B/.test(cycle.message)));
+});
+
+test('identifies when a proxy forwards its server hostname to a direct detour for resolution', () => {
+  const proxied = {
+    ...input,
+    template: '// @sing-box-version 1.14\n{"outbounds":[{"type":"direct","tag":"direct","domain_resolver":"dns-ai"}]}',
+    userOutbounds: [
+      { type: 'socks', tag: 'B', server: 'proxy.example', server_port: 1080, detour: 'bootstrap' },
+      { type: 'selector', tag: 'bootstrap', outbounds: ['direct'] },
+    ] as Obj[],
+    userDnsServers: [{ type: 'https', tag: 'dns-ai', server: '192.0.2.53', detour: 'B' }],
+  };
+  const expansion = expandTemplate(proxied);
+  assert.equal(expansion.exportConfig().ok, false);
+  const cycle = expansion.diagnostics.find(diagnostic => diagnostic.code === 'DNS_DEPENDENCY_CYCLE');
+  assert.equal(cycle?.path, '/outbounds/0/domain_resolver');
+  assert.match(cycle.message, /解析 B → 查询 dns-ai → 经 B 发送 → 经 bootstrap 发送 → 经 direct 发送/);
+
+  const fixed = expandTemplate({
+    ...proxied,
+    userOutbounds: proxied.userOutbounds.map(outbound => outbound.tag === 'B' ? { ...outbound, server: '192.0.2.55' } : outbound),
+  });
+  assert.ok(fixed.exportConfig().ok, JSON.stringify(fixed.diagnostics));
+});
