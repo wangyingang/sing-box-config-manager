@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { Ajv2020 } from 'ajv/dist/2020.js';
 import { expandTemplate, inspectTemplate, type Obj, type TemplateExpansionInput } from '../src/index.js';
 import schema14 from '../schemas/sing-box-1.14.4.json' with { type: 'json' };
 
@@ -31,6 +32,41 @@ const target = { version: '1.14.4', schema: schema14 };
 function node(tag: string, server = '192.0.2.7'): Obj {
   return { type: 'socks', tag, server, server_port: 1080 };
 }
+
+test('keeps an invalid SOCKS port in preview and exports only JSON accepted by the target Schema', () => {
+  const input = {
+    template: '// @sing-box-version 1.14\n{ "outbounds": [{ "type": "direct", "tag": "direct" }] }',
+    platform: 'macos-standalone', target,
+  } satisfies TemplateExpansionInput;
+  const proxy = node('proxy');
+  for (const server_port of [NaN, Infinity, null, '1080', -1, 1.1, 65_536]) {
+    const invalidProxy = { ...proxy, server_port };
+    const draft = expandTemplate({ ...input, userOutbounds: [invalidProxy] });
+    assert.deepEqual(draft.preview.outbounds[1], invalidProxy);
+    assert.ok(draft.diagnostics.some(d => d.severity === 'error' && d.path === '/outbounds/1/server_port'),
+      JSON.stringify(draft.diagnostics));
+    assert.equal(draft.exportConfig().ok, false);
+  }
+
+  const exported = expandTemplate({ ...input, userOutbounds: [proxy] }).exportConfig();
+  assert.ok(exported.ok, JSON.stringify(exported.diagnostics));
+  const config = JSON.parse(exported.value.json);
+  assert.equal(config.outbounds[1].server_port, 1080);
+  // The upstream Schema has annotations that Ajv does not recognize.
+  const validate = new Ajv2020({ strict: false }).compile(target.schema);
+  assert.ok(validate(config), JSON.stringify(validate.errors));
+});
+
+test('validates serialized values against the target Schema outside server_port', () => {
+  const draft = expandTemplate({
+    template: '// @sing-box-version 1.14\n{}',
+    platform: 'macos-standalone', target,
+    userOutbounds: [{ ...node('proxy'), routing_mark: NaN }],
+  });
+  const exported = draft.exportConfig();
+  assert.equal(exported.ok, false);
+  assert.ok(exported.diagnostics.some(d => d.code === 'SCHEMA_INVALID' && d.path.startsWith('/outbounds/0')));
+});
 
 test('fills the macOS standalone AI references with one explicit choice and uses the latest node parameters', () => {
   const inspection = inspectTemplate(template);
