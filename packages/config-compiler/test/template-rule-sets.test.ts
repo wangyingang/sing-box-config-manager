@@ -15,6 +15,76 @@ function exported(input: TemplateExpansionInput) {
   return JSON.parse(result.value.json);
 }
 
+const aliasedRuleSet = `// @sing-box-version 1.14
+{
+  "dns": { "rules": [{ "RULE_SET": "work", "action": "reject" }] },
+  "route": { "rule_set": [
+    { "type": "inline", "tag": "work", "rules": [{ "domain": "work.example" }] }
+  ] }
+}`;
+
+function targetWithDnsRuleField(field: string) {
+  const rule = {
+    properties: { [field]: { type: 'string' }, action: { const: 'reject' } },
+    additionalProperties: false,
+  };
+  return {
+    version: target.version,
+    schema: { properties: { dns: { properties: { rules: { items: rule } } } } },
+  };
+}
+
+test('retains a rule set referenced by a DNS field alias when the target Schema accepts the spelling', () => {
+  const input = { template: aliasedRuleSet, platform };
+  const config = exported({ ...input, target: targetWithDnsRuleField('RULE_SET') });
+  assert.deepEqual(config.dns.rules, [{ RULE_SET: 'work', action: 'reject' }]);
+  assert.deepEqual(config.route.rule_set, [{ type: 'inline', tag: 'work', rules: [{ domain: 'work.example' }] }]);
+
+  const rejected = expandTemplate({ ...input, target }).exportConfig();
+  assert.equal(rejected.ok, false);
+  assert.ok(rejected.diagnostics.some(d => d.code === 'SCHEMA_INVALID' && d.path === '/dns/rules/0' && d.line === 3));
+});
+
+test('matches a known reference field using Unicode simple case folding', () => {
+  const field = 'rule_\u017fet';
+  const template = aliasedRuleSet.replace('RULE_SET', field);
+  const config = exported({ template, platform, target: targetWithDnsRuleField(field) });
+  assert.deepEqual(config.dns.rules, [{ [field]: 'work', action: 'reject' }]);
+  assert.deepEqual(config.route.rule_set, [{ type: 'inline', tag: 'work', rules: [{ domain: 'work.example' }] }]);
+});
+
+test('an unknown DNS rule field survives export without retaining a declaration whose tag matches its value', () => {
+  const template = aliasedRuleSet.replace('"RULE_SET"', '"future_option"');
+  const config = exported({ template, platform, target: targetWithDnsRuleField('future_option') });
+  assert.deepEqual(config.dns.rules, [{ future_option: 'work', action: 'reject' }]);
+  assert.deepEqual(config.route.rule_set, []);
+});
+
+test('retains a DNS source IP rule set through aliased logical rule fields and its rule list', () => {
+  const template = `// @sing-box-version 1.14
+{
+  "dns": { "RULES": [{ "TYPE": "logical", "mode": "or", "RULES": [
+    { "Rule_Set": ["source"], "RULE_SET_IP_CIDR_MATCH_SOURCE": true }
+  ], "action": "reject" }] },
+  "route": { "rule_set": [
+    { "type": "inline", "tag": "source", "rules": [{ "ip_cidr": "192.0.2.0/24" }] }
+  ] }
+}`;
+  const targetWithRuleListAlias = {
+    version: target.version,
+    schema: { properties: { dns: { properties: { RULES: { type: 'array' } }, additionalProperties: false } } },
+  };
+  const input = { template, platform, target: targetWithRuleListAlias };
+  const config = exported(input);
+  assert.deepEqual(config.dns.RULES[0].RULES, [{ Rule_Set: ['source'], RULE_SET_IP_CIDR_MATCH_SOURCE: true }]);
+  assert.deepEqual(config.route.rule_set.map((entry: { tag: string }) => entry.tag), ['source']);
+
+  const unresolved = expandTemplate({ ...input, template: template.replace('"tag": "source"', '"tag": "other"') }).exportConfig();
+  assert.equal(unresolved.ok, false);
+  assert.ok(unresolved.diagnostics.some(d => d.code === 'TEMPLATE_RULE_SET_MISSING'
+    && d.path === '/dns/RULES/0/RULES/0/Rule_Set/0' && d.line === 4));
+});
+
 test('a fixed template rule must declare its own rule set even if a business uses that catalog tag', () => {
   const template = `// @sing-box-version 1.14
 {
@@ -332,6 +402,16 @@ test('keeps TUN rule-set references and preserves unrelated fields with values e
   assert.deepEqual(config.inbounds[0].route_address_set, 'include');
   assert.deepEqual(config.inbounds[0].route_exclude_address_set, ['exclude']);
   assert.deepEqual(config.future_feature, { rule_set: 'coincidence', route_address_set: 'unused' });
+
+  const withAliases = template
+    .replace('"route_address_set": "include"', '"ROUTE_ADDRESS_SET": "include"')
+    .replace('"route_exclude_address_set": ["exclude"]', '"Route_Exclude_Address_Set": ["exclude"]');
+  const aliasSchema = { ...targetWithFutureField.schema, properties: {
+    ...targetWithFutureField.schema.properties, inbounds: { type: 'array' },
+  } };
+  const aliased = exported({ template: withAliases, platform, target: { ...targetWithFutureField, schema: aliasSchema } });
+  assert.deepEqual(aliased.route.rule_set, config.route.rule_set);
+  assert.deepEqual(aliased.inbounds[0], { type: 'tun', ROUTE_ADDRESS_SET: 'include', Route_Exclude_Address_Set: ['exclude'] });
 });
 
 test('checks both template and catalog platform restrictions at the active references', () => {

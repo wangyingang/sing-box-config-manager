@@ -31,10 +31,11 @@ function collectReferences(owner: Obj, field: string, path: Path, usage: RuleSet
 }
 
 function nativeOptionKey(owner: Obj, name: string): string {
-  // Match the native decoder's last case-insensitive option without changing its spelling.
+  // Match the last spelling using Unicode simple case folding.
+  const alias = new RegExp(`^${name}$`, 'iu');
   let matched = name;
   for (const key of Object.keys(owner)) {
-    if (key.toLowerCase() === name) matched = key;
+    if (alias.test(key)) matched = key;
   }
   return matched;
 }
