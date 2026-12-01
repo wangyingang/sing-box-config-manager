@@ -1,6 +1,7 @@
 import { canonical, isJson, object, objects, strings } from './json.js';
 import { businessRuleSource, type TemplateBusiness, type TemplateBusinessRuleSource } from './template-businesses.js';
 import { isDomainOnlyInlineRuleSet, isInlineRuleSetType, type UserInlineRuleSet } from './template-inline-rule-sets.js';
+import type { TemplateExpansionDiagnostic, TemplateRulePreview } from './template-expansion.js';
 import type { TemplateInspection } from './template-inspection.js';
 import { pointer } from './template-jsonc.js';
 import type { TargetPlatform } from './target-platform.js';
@@ -44,27 +45,31 @@ function hasCanonicalDeclarationPath(config: Obj): boolean {
     && nativeOptionKey(config, 'route') === 'route' && nativeOptionKey(route, 'rule_set') === 'rule_set';
 }
 
+function exactOptionKey(_owner: Obj, name: string): string {
+  return name;
+}
+
+function ruleReferences(
+  rule: Json, path: Path, section: 'dns' | 'route', optionKey = exactOptionKey,
+): TemplateReference[] {
+  if (!object(rule)) return [];
+  if (rule[optionKey(rule, 'type')] === 'logical') {
+    const key = optionKey(rule, 'rules');
+    const children = rule[key];
+    return Array.isArray(children)
+      ? children.flatMap((child, index) => ruleReferences(child, [...path, key, index], section, optionKey)) : [];
+  }
+  const matchResponse = rule[optionKey(rule, 'match_response')];
+  const response = matchResponse === true || typeof matchResponse === 'string' && matchResponse !== '';
+  const usage = section === 'route' ? 'route'
+    : rule[optionKey(rule, 'rule_set_ip_cidr_match_source')] === true ? 'dns-source' : response ? 'dns-response' : 'dns-query';
+  return collectReferences(rule, optionKey(rule, 'rule_set'), path, usage);
+}
+
 /** Known native consumers only. A matching tag in another field carries no reference semantics. */
 function templateRuleSetReferences(config: Obj, inactive: ReadonlySet<string> = new Set()): TemplateReference[] {
   // Only broaden reference lookup when the native declaration block is one we expand.
-  // Otherwise, leave case-variant configuration to the target Schema as before.
-  const useNativeKeys = hasCanonicalDeclarationPath(config);
-  const optionKey = (owner: Obj, name: string) => useNativeKeys ? nativeOptionKey(owner, name) : name;
-  function ruleReferences(rule: Json, path: Path, section: 'dns' | 'route'): TemplateReference[] {
-    if (!object(rule)) return [];
-    if (rule[optionKey(rule, 'type')] === 'logical') {
-      const key = optionKey(rule, 'rules');
-      const children = rule[key];
-      return Array.isArray(children)
-        ? children.flatMap((child, index) => ruleReferences(child, [...path, key, index], section)) : [];
-    }
-    const matchResponse = rule[optionKey(rule, 'match_response')];
-    const response = matchResponse === true || typeof matchResponse === 'string' && matchResponse !== '';
-    const usage = section === 'route' ? 'route'
-      : rule[optionKey(rule, 'rule_set_ip_cidr_match_source')] === true ? 'dns-source' : response ? 'dns-response' : 'dns-query';
-    return collectReferences(rule, optionKey(rule, 'rule_set'), path, usage);
-  }
-
+  const optionKey = hasCanonicalDeclarationPath(config) ? nativeOptionKey : exactOptionKey;
   const references: TemplateReference[] = [];
   for (const section of ['dns', 'route'] as const) {
     const sectionKey = optionKey(config, section);
@@ -75,7 +80,7 @@ function templateRuleSetReferences(config: Obj, inactive: ReadonlySet<string> = 
     if (!Array.isArray(rules)) continue;
     for (const [index, rule] of rules.entries()) {
       const path = [sectionKey, rulesKey, index];
-      if (!inactive.has(pointer(path))) references.push(...ruleReferences(rule, path, section));
+      if (!inactive.has(pointer(path))) references.push(...ruleReferences(rule, path, section, optionKey));
     }
   }
   const inboundsKey = optionKey(config, 'inbounds');
@@ -89,6 +94,27 @@ function templateRuleSetReferences(config: Obj, inactive: ReadonlySet<string> = 
     }
   }
   return references;
+}
+
+export function referencedRuleSetTags(conditions: Obj, section: 'dns' | 'route'): string[] {
+  return [...new Set(ruleReferences(conditions, [], section).map(({ tag }) => tag))];
+}
+
+export type RuleSetConflicts = ReadonlyMap<string, readonly Diagnostic[]>;
+
+export function ruleSetConflictDiagnostics(
+  source: TemplateRulePreview['source'], tags: readonly string[], conflicts: RuleSetConflicts,
+  businessPath?: string,
+): TemplateExpansionDiagnostic[] {
+  const diagnostics: TemplateExpansionDiagnostic[] = [];
+  for (const tag of tags) {
+    for (const conflict of conflicts.get(tag) ?? []) {
+      diagnostics.push(source.kind === 'business' ? { ...source.insertion, ...conflict,
+        path: businessPath ?? source.path, business: source }
+        : { ...conflict, ...source.location });
+    }
+  }
+  return diagnostics;
 }
 
 function templateDeclarations(config: Obj): Json[] {
@@ -335,7 +361,7 @@ export function resolveTemplateRuleSets(
   }
 
   const retainedByTag = new Map<string, { path: string; refs: Set<string> }>();
-  const conflicts = new Map<string, Diagnostic>();
+  const conflicts = new Map<string, Diagnostic[]>();
   const retainedTemplate = new Map<number, { tagIndex: number; client?: string }[]>();
   const retainedUsers = new Set<number>();
   const output: Obj[] = [];
@@ -388,7 +414,9 @@ export function resolveTemplateRuleSets(
       const diagnostic: Diagnostic = { severity: 'error', code: 'RULE_SET_TAG_CONFLICT', path: declaration.path,
         message: `规则集 tag ${JSON.stringify(declaration.tag)} 对应多份声明：${first.path} 由 ${[...first.refs].join('、')} 引用；${declaration.path} 由 ${[...refs].join('、')} 引用` };
       report(diagnostic);
-      conflicts.set(declaration.tag, diagnostic);
+      const tagConflicts = conflicts.get(declaration.tag) ?? [];
+      tagConflicts.push(diagnostic);
+      conflicts.set(declaration.tag, tagConflicts);
     } else retainedByTag.set(declaration.tag, { path: declaration.path, refs });
   }
 

@@ -32,5 +32,6 @@ export type { TemplateBusiness, TemplateBusinessDomain, TemplateBusinessRuleSour
 export type { TemplatePublicRuleSet } from './template-rule-sets.js';
 export type { TemplateInlineRuleSetInputs, TemplateInlineRuleSetValues } from './template-inline-rule-sets.js';
 export type {
-  TemplateDnsAnalysis, TemplateDnsBranch, TemplateDnsOutcome, TemplateDnsPredicate, TemplateDnsQuery, TemplateDnsStep,
+  TemplateDnsAnalysis, TemplateDnsBranch, TemplateDnsCoverage, TemplateDnsOutcome, TemplateDnsPredicate,
+  TemplateDnsQuery, TemplateDnsStep,
 } from './template-dns-analysis.js';

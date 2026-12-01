@@ -3,7 +3,7 @@ import { compileSchema } from 'json-schema-library';
 import { findNodeAtLocation, getNodePath, getNodeValue, type Node } from 'jsonc-parser';
 import { object, objects, strings } from './json.js';
 import { analyzeTemplateDns, type TemplateDnsAnalysis } from './template-dns-analysis.js';
-import { appendDnsServers, preserveImplicitDnsDefault, validateDnsDependencies } from './template-dns.js';
+import { appendDnsServers, preserveImplicitDnsDefault, validateDnsDependencies, validateUserDnsEndpoints } from './template-dns.js';
 import { appendHttpClients, validateHttpClients } from './template-http-clients.js';
 import { isTargetPlatform, type TargetPlatform } from './target-platform.js';
 import { expandBusinessRules, type TemplateBusiness, type TemplateBusinessRuleSource } from './template-businesses.js';
@@ -270,9 +270,12 @@ export function expandTemplate({
   const inlineSets = prepareInlineRuleSets(config, parsed.inlineRuleSetSlots, { inlineRuleSetValues, userInlineRuleSets }, report);
   const ruleSets = resolveTemplateRuleSets(config, parsed.value, platform, inactiveRules,
     { catalog: publicRuleSets, userInlineRuleSets: inlineSets, businesses, httpClientSelections: ruleSetHttpClientSelections }, report);
-  const preserveLocalDns = appendDnsServers(config, userDnsServers, report);
+  const appendedDns = appendDnsServers(config, userDnsServers, report);
   const outbounds = expandOutbounds(config, parsed.value, { platform, inactiveRules, ruleSetOrigins: ruleSets.origins }, outboundInputs, report);
-  if (preserveLocalDns) preserveImplicitDnsDefault(config, outbounds.resources);
+  if (appendedDns) {
+    if (appendedDns.preserveImplicitDefault) preserveImplicitDnsDefault(config, outbounds.resources);
+    validateUserDnsEndpoints(config, appendedDns.firstUserServer, outbounds.resources, report);
+  }
   validateHttpClients(config, outbounds.resources, ruleSets.httpClientReferences, report);
   const businessTargets = { dns: new Set(outbounds.resources.dnsServers.keys()), route: outbounds.businessOutboundTags };
 
@@ -376,6 +379,7 @@ export function expandTemplate({
       : structuredClone(entry);
   });
   const analysisDiagnostics = structuredClone(diagnostics);
+  const analysisConflicts = structuredClone(ruleSets.conflicts);
   const routeRules = structuredClone(preview.route);
   const outboundTypes = new Map<string, string>();
   for (const [tag, { definition }] of outbounds.resources.outbounds) {
@@ -395,9 +399,9 @@ export function expandTemplate({
       inlineRuleSets: structuredClone(objects(route?.rule_set).filter(definition => isInlineRuleSetType(definition.type))),
       dnsServers: structuredClone(objects(object(config.dns) ? config.dns.servers : undefined)) },
     diagnostics,
-    analyzeDns: () => analyzeTemplateDns(dns, dnsRules, analysisDiagnostics),
+    analyzeDns: () => analyzeTemplateDns(dns, dnsRules, analysisDiagnostics, analysisConflicts),
     analyzeRoute: () => analyzeTemplateRoute(structuredClone(routeRules), structuredClone(analysisDiagnostics),
-      outboundTypes, fallback, { unavailable: unavailableRuleSets, conflicts: ruleSets.conflicts }),
+      outboundTypes, fallback, { unavailable: unavailableRuleSets, conflicts: analysisConflicts }),
     exportConfig: () => allowed && json !== undefined
       ? { ok: true, value: { json, version }, diagnostics } : { ok: false, diagnostics },
   };

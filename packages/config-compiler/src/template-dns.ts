@@ -14,14 +14,19 @@ type Dependency = ResolveDependency | OutboundLink;
 type DependencyGraph = Map<TemplateResource, Dependency[]>;
 
 const remoteDnsTypes = new Set(['udp', 'tcp', 'tls', 'https', 'quic', 'h3']);
+const dnsEndpointTypes = new Map([
+  ['openconnect', 'openconnect'],
+  ['openvpn', 'openvpn-client'],
+  ['tailscale', 'tailscale'],
+]);
 
 export function appendDnsServers(config: Obj, servers: readonly Obj[] = [], report: Report) {
-  if (!servers.length) return false;
+  if (!servers.length) return;
   if (config.dns === undefined) config.dns = {};
   if (!object(config.dns) || (config.dns.servers !== undefined && !Array.isArray(config.dns.servers))) {
     report({ severity: 'error', code: 'TEMPLATE_DNS_SERVERS_INVALID', path: object(config.dns) ? '/dns/servers' : '/dns',
       message: '追加用户 DNS 服务器需要对象形式的 dns 和数组形式的 servers' });
-    return false;
+    return;
   }
 
   const templateServers = config.dns.servers ?? [];
@@ -48,7 +53,39 @@ export function appendDnsServers(config: Obj, servers: readonly Obj[] = [], repo
     return structuredClone(server);
   });
   config.dns.servers = [...templateServers, ...appended];
-  return templateServers.length === 0 && (config.dns.final === undefined || config.dns.final === '');
+  return {
+    firstUserServer: templateServers.length,
+    preserveImplicitDefault: templateServers.length === 0 && (config.dns.final === undefined || config.dns.final === ''),
+  };
+}
+
+export function validateUserDnsEndpoints(
+  config: Obj, firstUserServer: number, { tags, outbounds }: ReturnType<typeof expandOutbounds>['resources'], report: Report,
+) {
+  const dns = config.dns;
+  if (!object(dns) || !Array.isArray(dns.servers)) return;
+  for (let index = firstUserServer; index < dns.servers.length; index++) {
+    const server = dns.servers[index];
+    if (!object(server) || typeof server.type !== 'string') continue;
+    const expectedType = dnsEndpointTypes.get(server.type);
+    if (!expectedType) continue;
+
+    const path = `/dns/servers/${index}/endpoint`;
+    const tag = server.endpoint;
+    if (tag === undefined || tag === '') {
+      report({ severity: 'error', code: 'REFERENCE_MISSING', path,
+        message: `需要填写 ${expectedType} endpoint 的 tag` });
+    } else if (typeof tag !== 'string') {
+      report({ severity: 'error', code: 'REFERENCE_TYPE_INVALID', path, message: 'endpoint 引用必须是字符串 tag' });
+    } else {
+      const target = outbounds.get(tag);
+      if (target?.path[0] === 'endpoints' && target.definition.type === expectedType) continue;
+      const other = tags.get(tag);
+      const name = JSON.stringify(tag);
+      report({ severity: 'error', code: other ? 'REFERENCE_TYPE_INVALID' : 'REFERENCE_MISSING', path,
+        message: other ? `${name} 指向 ${pointer(other)}，此处需要 ${expectedType} endpoint` : `endpoint ${name} 不存在` });
+    }
+  }
 }
 
 export function preserveImplicitDnsDefault(config: Obj, { tags, dnsServers }: ReturnType<typeof expandOutbounds>['resources']) {
