@@ -118,6 +118,50 @@ for (const [description, marker] of [
   });
 }
 
+for (const [description, route] of [
+  ['absent', {}], ['canonical', { rule_set: [] }], ['passthrough', { RULE_SET: [] }],
+] as const) {
+  test(`checks only the effective DNS rule list when the declaration block is ${description}`, () => {
+    const lowercase = { rules: [{ rule_set: 'old', action: 'reject' }] };
+    const uppercase = { RULES: [{ domain: 'docs.example', action: 'reject' }] };
+    function input(dns: typeof lowercase & typeof uppercase) {
+      const template = '// @sing-box-version 1.14\n' + JSON.stringify({ dns, route });
+      const schema = { properties: { dns: { properties: { rules: true, RULES: true }, additionalProperties: false } } };
+      return { template, platform, target: { version: target.version, schema } };
+    }
+
+    const dns = { ...lowercase, ...uppercase };
+    const valid = input(dns);
+    assert.equal(inspectTemplate(valid.template).ok, true);
+    const expansion = expandTemplate(valid);
+    const exported = expansion.exportConfig();
+    assert.ok(exported.ok, JSON.stringify(exported.diagnostics));
+    assert.deepEqual(JSON.parse(exported.value.json).dns, dns);
+    assert.deepEqual(expansion.preview.dns.map(rule => rule.source.kind === 'template' && rule.source.location.path),
+      ['/dns/RULES/0']);
+    const report = expansion.analyzeDns();
+    assert.equal(report.status, 'analyzed');
+    assert.deepEqual([...report.branches()].map(branch => branch.outcome.kind), ['reject', 'default']);
+
+    const invalid = input({ ...uppercase, ...lowercase });
+    const missing = '/dns/rules/0/rule_set';
+    const inspected = inspectTemplate(invalid.template);
+    assert.ok(inspected.diagnostics.some(d => d.code === 'TEMPLATE_RULE_SET_MISSING' && d.path === missing));
+    const draft = expandTemplate(invalid);
+    assert.deepEqual(draft.preview.dns.map(rule => rule.source.kind === 'template' && rule.source.location.path),
+      ['/dns/rules/0']);
+    const rejected = draft.exportConfig();
+    assert.equal(rejected.ok, false);
+    const error = rejected.diagnostics.find(d => d.code === 'TEMPLATE_RULE_SET_MISSING' && d.path === missing);
+    assert.ok(error);
+    const rejectedReport = draft.analyzeDns();
+    assert.equal(rejectedReport.status, 'analyzed');
+    assert.deepEqual([...rejectedReport.branches()].map(branch => branch.outcome), [
+      { kind: 'invalid-rule', rule: 0, diagnostics: [error] }, { kind: 'default', server: null },
+    ]);
+  });
+}
+
 test('a fixed template rule must declare its own rule set even if a business uses that catalog tag', () => {
   const template = `// @sing-box-version 1.14
 {

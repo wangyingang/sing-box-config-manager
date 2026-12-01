@@ -78,9 +78,10 @@ function templateRuleSetReferences(config: Obj, inactive: ReadonlySet<string> = 
     const sectionKey = optionKey(config, section);
     const options = config[sectionKey];
     if (!object(options)) continue;
-    // Recognized DNS rules still require a declaration when the template has no declaration block.
+    // Select the effective DNS list before deciding which references the Compiler manages.
+    const rulesKey = section === 'dns' ? nativeOptionKey(options, 'rules') : optionKey(options, 'rules');
+    if (container === 'passthrough' && rulesKey !== 'rules') continue;
     const ruleOptionKey = section === 'dns' && container === 'absent' ? nativeOptionKey : optionKey;
-    const rulesKey = ruleOptionKey(options, 'rules');
     const rules = options[rulesKey];
     if (!Array.isArray(rules)) continue;
     for (const [index, rule] of rules.entries()) {
