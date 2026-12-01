@@ -123,21 +123,26 @@ export function routeRuleSetConditions(rule: Obj): Obj {
 
 export type RuleSetConflicts = ReadonlyMap<string, readonly Diagnostic[]>;
 
-/** Schema paths index the retained declarations in the candidate, after pruning and alias selection. */
-export function ruleSetSchemaErrors(declarations: Json | undefined, diagnostics: readonly TemplateExpansionDiagnostic[]) {
+/** Match candidate Schema paths and original input diagnostics to retained declarations. */
+export function ruleSetErrors(
+  declarations: Json | undefined, origins: RuleSetOrigins, diagnostics: readonly TemplateExpansionDiagnostic[],
+) {
   const errors = new Map<string, TemplateExpansionDiagnostic[]>();
   if (!Array.isArray(declarations)) return errors;
 
-  for (const diagnostic of diagnostics) {
-    if (diagnostic.code !== 'SCHEMA_INVALID') continue;
-    const match = /^\/route\/rule_set\/(\d+)(?:\/|$)/.exec(diagnostic.path);
-    if (!match) continue;
-    const declaration = declarations[Number(match[1])];
+  for (const [index, declaration] of declarations.entries()) {
     if (!object(declaration)) continue;
+    const finalPath = pointer(['route', 'rule_set', index]);
+    const source = ruleSetSourcePath(['route', 'rule_set', index], origins);
+    const sourcePath = source && pointer(source);
+    const matched = diagnostics.filter(diagnostic => {
+      if (diagnostic.severity !== 'error') return false;
+      const path = diagnostic.code === 'SCHEMA_INVALID' ? finalPath : sourcePath;
+      return path !== undefined && (diagnostic.path === path || diagnostic.path.startsWith(`${path}/`));
+    });
+    if (!matched.length) continue;
     for (const tag of new Set(strings(declaration.tag))) {
-      const previous = errors.get(tag);
-      if (previous) previous.push(diagnostic);
-      else errors.set(tag, [diagnostic]);
+      errors.set(tag, [...(errors.get(tag) ?? []), ...matched]);
     }
   }
   return errors;
