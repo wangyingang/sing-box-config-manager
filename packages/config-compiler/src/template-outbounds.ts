@@ -1,6 +1,7 @@
 import { object, objects, strings } from './json.js';
 import { isOutboundReferenceField, type TemplateInspection, type TemplateOutboundReference } from './template-inspection.js';
 import { isClientSubnetField, pointer } from './template-jsonc.js';
+import { ruleSetSourcePath, type RuleSetOrigins } from './template-rule-sets.js';
 import type { Diagnostic, Json, Obj } from './types.js';
 import type { TargetPlatform } from './target-platform.js';
 
@@ -89,7 +90,7 @@ function appendMembers(
   }
 }
 
-function indexResources(config: Obj, templateOutboundCount: number, report: Report) {
+function indexResources(config: Obj, templateOutboundCount: number, ruleSetOrigins: RuleSetOrigins, report: Report) {
   const tags = new Map<string, Path>();
   const outbounds = new Map<string, TemplateResource>();
   const dnsServers = new Map<string, TemplateResource>();
@@ -124,9 +125,13 @@ function indexResources(config: Obj, templateOutboundCount: number, report: Repo
       const ruleSetTags = section[1] === 'rule_set' && Array.isArray(definition.tag) ? definition.tag : null;
       (ruleSetTags ?? [effectiveTag]).forEach((localTag, tagIndex) => {
         if (typeof localTag !== 'string' || !localTag) return;
-        const location = ruleSetTags ? [...tagPath, tagIndex] : tagPath;
+        const nativePath = ruleSetTags ? [...tagPath, tagIndex] : tagPath;
+        const location = ruleSetSourcePath(nativePath, ruleSetOrigins) ?? nativePath;
         const first = tags.get(localTag);
         if (first) {
+          // Rule-set collisions include the references that kept each declaration.
+          if (section[1] === 'rule_set'
+            && (first[0] === 'publicRuleSets' || first[0] === 'route' && first[1] === 'rule_set')) return;
           report({ severity: 'error', code: 'TAG_DUPLICATE', path: pointer(location),
             message: `资源 tag ${JSON.stringify(localTag)} 重复，首次出现在 ${pointer(first)}` });
         } else tags.set(localTag, location);
@@ -202,7 +207,9 @@ function findDirectPath(
 }
 
 export function expandOutbounds(
-  config: Obj, template: TemplateInspection, { platform, inactiveRules }: { platform: TargetPlatform; inactiveRules: ReadonlySet<string> },
+  config: Obj, template: TemplateInspection, { platform, inactiveRules, ruleSetOrigins }: {
+    platform: TargetPlatform; inactiveRules: ReadonlySet<string>; ruleSetOrigins: RuleSetOrigins;
+  },
   { userOutbounds = [], outboundMemberAppends = {}, outboundSelections = {} }: TemplateOutboundInputs,
   report: Report,
 ) {
@@ -218,12 +225,13 @@ export function expandOutbounds(
   const entries = Array.isArray(config.outbounds) ? config.outbounds : [];
   appendMembers(entries, template.proxyGroups, outboundMemberAppends, report);
 
-  const resources = indexResources(config, templateOutboundCount, report);
+  const resources = indexResources(config, templateOutboundCount, ruleSetOrigins, report);
   const { tags, outbounds } = resources;
   const requiredOutbounds: TemplateOutboundSelectionPreview[] = [];
   const bindings = new Map<string, string | null>();
   for (const { name, references } of template.requiredOutbounds) {
-    const active = references.filter(({ platforms }) => platforms === null || platforms.includes(platform));
+    const active = references.filter(({ platforms, location }) =>
+      (platforms === null || platforms.includes(platform)) && !inactiveRules.has(location.path.split('/').slice(0, 4).join('/')));
     if (!active.length) continue;
     const selectedTag = Object.hasOwn(outboundSelections, name) ? outboundSelections[name] || null : null;
     requiredOutbounds.push({ name, selectedTag, references: active });
@@ -249,7 +257,7 @@ export function expandOutbounds(
 
   const detours = new Map<string, OutboundDependency[]>();
   visitOutboundFields(config, inactiveRules, (owner, key, path) => {
-    const location = pointer(path);
+    const location = pointer(ruleSetSourcePath(path, ruleSetOrigins) ?? path);
     const binding = bindings.get(location);
     if (binding === null) return;
     if (binding !== undefined) owner[key] = binding;

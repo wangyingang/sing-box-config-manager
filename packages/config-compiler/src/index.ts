@@ -26,3 +26,4 @@ export type {
 } from './template-expansion.js';
 export type { TemplateOutboundInputs, TemplateOutboundPreview, TemplateOutboundSelectionPreview } from './template-outbounds.js';
 export type { TemplateBusiness, TemplateBusinessDomain, TemplateBusinessRuleSource } from './template-businesses.js';
+export type { TemplatePublicRuleSet } from './template-rule-sets.js';
