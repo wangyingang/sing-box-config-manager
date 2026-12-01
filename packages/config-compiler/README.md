@@ -59,7 +59,7 @@ const result = expansion.exportConfig();
 ```
 
 - `target` 由调用方提供完整版本号和对应的、引用齐全的 JSON Schema（Draft 2020-12）对象。Compiler 校对模板的 major.minor 版本线，可使用预发布版本，校验在内存中完成。
-- `preview.dns` 和 `preview.route` 按最终顺序提供固定规则的匹配条件、动作和原文位置。目标 Schema 中的 sing-box 动作定义也用于识别各动作的参数。一次展开可直接导出。修改输入后重新调用 `expandTemplate`。
+- `preview.dns` 和 `preview.route` 按展开顺序提供规则的匹配条件、动作和来源。目标 Schema 中的 sing-box 动作定义也用于识别模板规则的动作参数。一次展开可直接导出。修改输入后重新调用 `expandTemplate`。
 - `settings.logLevel` 有值时只覆盖 `log.level`。省略该值时跟随模板默认值。配置中的设备证书路径保留原样。
 - 校验错误阻止导出。Schema 诊断的 `path` 指向候选 JSON，存在原文对应位置时同时提供行列。
 
@@ -84,6 +84,30 @@ const expansion = expandTemplate({
 - `outboundMemberAppends` 以模板组 tag 为键，按给定顺序追加成员并去重，保留模板成员顺序和默认选择。
 - `outboundSelections` 以 `@require-outbound` 的名字为键。同名的生效引用共用一次显式选择。可从 `preview.requiredOutbounds` 查看选择及各处原文位置，尚未选择时 `selectedTag` 为 `null`。选择后，在 Route 规则预览中可看到实际出口 tag。
 - `preview.outbounds` 提供展开后的有序出站定义，包含输入的连接参数。`preview.defaultOutbound` 提供 `route.final` 或首个配置出站的实际 tag，两者都未设置时为 `null`。组可通往直连时，诊断显示一条具体路径，其他校验通过后仍可导出。
+
+### 按业务顺序插入 DNS 和 Route
+
+模板可以分别在 `dns.rules` 和 `route.rules` 中标记 `@user-dns-rules` 和 `@user-route-rules`。通过 `expandTemplate` 的 `businesses` 传入有序的 `TemplateBusiness[]`。例如，模板提供 `dns-proxy`，本次出站包含 `jms-s1` 时，可以传入：
+
+```ts
+import type { TemplateBusiness } from '@sing-box-config-manager/config-compiler';
+
+const businesses: TemplateBusiness[] = [{
+  id: 'github',
+  dns: {
+    domains: [{ value: 'github.com' }],
+    action: { type: 'route', server: 'dns-proxy' },
+  },
+  route: {
+    domains: [{ value: 'github.com' }],
+    action: { type: 'route', outbound: 'jms-s1' },
+  },
+}];
+```
+
+- 每项业务提供一个 `route`，可选填 `dns`。将 `enabled` 设为 `false` 会跳过整项业务。两侧分别填写至少一个匹配条件。评估到达该业务规则时，任一条件命中即可应用该侧动作。域名的 `match` 支持 `domain`、`domain_suffix`（默认）和使用 RE2 语法的 `domain_regex`。Route 的 `destinationIPs` 接受 IPv4、IPv6 和 CIDR。
+- Route 的 `outbound` 选择实际节点、代理组或模板直连出站的 tag。DNS 的 `server` 选择实际 DNS 服务器的 tag。两侧都可用 `{ type: 'reject' }`。
+- 业务规则的 `source` 提供 `id`、输入 `path` 和存在时的模板标记位置 `insertion`。错误诊断通过 `business` 提供同一来源。没有插入标记时，对应业务显示在该侧固定规则之后并阻止导出。其余错误业务保留在标记处，修正输入后可重新展开并直接导出。
 
 ## 从配置选择到完整配置
 

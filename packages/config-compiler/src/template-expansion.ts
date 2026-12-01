@@ -2,6 +2,7 @@ import { compileSchema } from 'json-schema-library';
 import { findNodeAtLocation, getNodeValue, type Node } from 'jsonc-parser';
 import { object } from './json.js';
 import { isTargetPlatform, type TargetPlatform } from './target-platform.js';
+import { expandBusinessRules, type TemplateBusiness, type TemplateBusinessRuleSource } from './template-businesses.js';
 import { readTemplate } from './template-inspection.js';
 import { expandOutbounds, type TemplateOutboundInputs, type TemplateOutboundPreview } from './template-outbounds.js';
 import { pointer, type TemplateLocation } from './template-jsonc.js';
@@ -14,12 +15,15 @@ export interface TemplateExpansionInput extends TemplateOutboundInputs {
   target: { version: string; schema: unknown };
   /** Omit logLevel to follow the template, including future changes to its default. */
   settings?: { logLevel?: string };
+  /** The caller's business order is shared by DNS and Route. */
+  businesses?: readonly TemplateBusiness[];
 }
 
 export interface TemplateExpansionDiagnostic extends Diagnostic {
   line?: number;
   column?: number;
   first?: TemplateLocation;
+  business?: TemplateBusinessRuleSource;
 }
 
 export type TemplateExportResult =
@@ -35,7 +39,7 @@ export interface TemplateExpansion {
 export interface TemplateRulePreview {
   conditions: Obj;
   action: Obj;
-  source: { kind: 'template'; location: TemplateLocation };
+  source: { kind: 'template'; location: TemplateLocation } | TemplateBusinessRuleSource;
 }
 
 const actionFields = {
@@ -97,12 +101,15 @@ function previewRule(rule: Obj, section: 'dns' | 'route', location: TemplateLoca
 
 function locateSchemaError(
   path: string, root: Node, preview: Record<'dns' | 'route', TemplateRulePreview[]>,
-): Node | undefined {
-  const templatePath = path.replace(/^\/(dns|route)\/rules\/(\d+)(?=\/|$)/, (match, section: 'dns' | 'route', index) =>
-    preview[section][Number(index)]?.source.location.path ?? match);
+): { node?: Node; source?: TemplateBusinessRuleSource } {
+  const rulePath = /^\/(dns|route)\/rules\/(\d+)(?=\/|$)/.exec(path);
+  const source = rulePath && preview[rulePath[1] === 'dns' ? 'dns' : 'route'][Number(rulePath[2])]?.source;
+  if (source && source.kind === 'business') return { source };
+  const templatePath = rulePath && source
+    ? source.location.path + path.slice(rulePath[0].length) : path;
   const outbound = /^\/outbounds\/\d+(?=\/|$)/.exec(templatePath);
-  if (outbound && !nodeAtPointer(root, outbound[0])) return;
-  return nodeAtPointer(root, templatePath, true);
+  if (outbound && !nodeAtPointer(root, outbound[0])) return {};
+  return { node: nodeAtPointer(root, templatePath, true) };
 }
 
 function nodeAtPointer(root: Node, path: string, nearest = false): Node | undefined {
@@ -118,7 +125,9 @@ function nodeAtPointer(root: Node, path: string, nearest = false): Node | undefi
 }
 
 /** Expand once for ordered rule preview and repeatable, validated JSON export. */
-export function expandTemplate({ template, platform, target, settings, ...outboundInputs }: TemplateExpansionInput): TemplateExpansion {
+export function expandTemplate({
+  template, platform, target, settings, businesses = [], ...outboundInputs
+}: TemplateExpansionInput): TemplateExpansion {
   const parsed = readTemplate(template);
   const diagnostics: TemplateExpansionDiagnostic[] = parsed.diagnostics;
   const error = (code: string, path: string, message: string) => diagnostics.push({ severity: 'error', code, path, message });
@@ -139,7 +148,7 @@ export function expandTemplate({ template, platform, target, settings, ...outbou
     error('TEMPLATE_PLATFORM_UNSUPPORTED', '/platform', `模板不适用于目标平台 ${platform}`);
   }
   const config = getNodeValue(parsed.root) as Obj;
-  const outboundPreview = expandOutbounds(config, parsed.value, platform, outboundInputs, diagnostic => {
+  const { preview: outboundPreview, businessTargets } = expandOutbounds(config, parsed.value, platform, outboundInputs, diagnostic => {
     const node = nodeAtPointer(parsed.root, diagnostic.path)
       ?? nodeAtPointer(parsed.root, diagnostic.path.slice(0, diagnostic.path.lastIndexOf('/')));
     diagnostics.push({ ...diagnostic, ...(node && node !== parsed.root && parsed.locate(diagnostic.path, node.offset)) });
@@ -152,17 +161,37 @@ export function expandTemplate({ template, platform, target, settings, ...outbou
   const platformRestrictions = new Map(parsed.value.platformRestrictions.map(({ location, platforms }) => [location.path, platforms]));
   for (const section of ['dns', 'route'] as const) {
     const options = config[section];
-    const rules = findNodeAtLocation(parsed.root, [section, 'rules'])?.children;
-    if (!object(options) || !Array.isArray(options.rules) || !rules) continue;
-    options.rules = options.rules.filter((rule, index) => {
+    const nodes = findNodeAtLocation(parsed.root, [section, 'rules'])?.children;
+    const insertion = section === 'dns' ? parsed.value.dnsRules : parsed.value.routeRules;
+    const businessRules = expandBusinessRules(section, businesses, insertion, businessTargets[section], diagnostic => {
+      const location = diagnostic.business.insertion;
+      diagnostics.push({ ...location, ...diagnostic });
+    });
+    const output: Json[] = [];
+    function insertBusinesses() {
+      for (const rule of businessRules) {
+        preview[section].push(rule);
+        output.push(structuredClone({ ...rule.conditions, ...rule.action }));
+      }
+    }
+    if (!object(options) || !Array.isArray(options.rules) || !nodes) {
+      preview[section].push(...businessRules);
+      continue;
+    }
+    for (const [index, rule] of options.rules.entries()) {
+      if (index === insertion?.index) insertBusinesses();
       const path = `/${section}/rules/${index}`;
       const platforms = platformRestrictions.get(path);
-      if (platforms && !platforms.includes(platform)) return false;
-      const location = parsed.locate(path, rules[index].offset);
+      if (platforms && !platforms.includes(platform)) continue;
+      const location = parsed.locate(path, nodes[index].offset);
       preview[section].push(object(rule) ? previewRule(rule, section, location, target.schema)
         : { conditions: {}, action: {}, source: { kind: 'template', location } });
-      return true;
-    });
+      output.push(rule);
+    }
+    if (insertion?.index === options.rules.length) insertBusinesses();
+    // With a closed section, show unapplied businesses after all fixed rules.
+    if (!insertion) preview[section].push(...businessRules);
+    options.rules = output;
   }
 
   if (line === parsed.value.versionLine) {
@@ -175,9 +204,10 @@ export function expandTemplate({ template, platform, target, settings, ...outbou
       for (const issue of validator.validate(config).errors) {
         const missingKey = issue.code === 'required-property-error' ? issue.data.key : undefined;
         const path = issue.data.pointer.replace(/^#/, '') + (typeof missingKey === 'string' ? pointer([missingKey]) : '');
-        const node = locateSchemaError(path, parsed.root, preview);
+        const { node, source } = locateSchemaError(path, parsed.root, preview);
+        const location = node ? parsed.locate(path, node.offset) : source?.insertion;
         // Library messages can contain input values, including credentials.
-        diagnostics.push({ severity: 'error', code: 'SCHEMA_INVALID', path, ...(node && parsed.locate(path, node.offset)),
+        diagnostics.push({ ...location, severity: 'error', code: 'SCHEMA_INVALID', path, ...(source && { business: source }),
           message: `${issue.code}: 不符合目标 Schema 的约束` });
       }
     } catch {
