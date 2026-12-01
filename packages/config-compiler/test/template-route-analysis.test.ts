@@ -275,6 +275,37 @@ test('a wider Route rule covers only domains still reachable after an invalid ru
   assert.deepEqual(mixed.report.coverage.map(({ kind, by }) => ({ kind, by })), [{ kind: 'partial', by: [1] }]);
 });
 
+test('an invalid port branch leaves only partial coverage for an independent domain', () => {
+  const invalidHttps = { type: 'logical', mode: 'or', rules: [{ rule_set: 'bad' }, { port: 443 }], action: 'reject' };
+  const { report } = analyzeVoiceAfterInvalidSet([invalidHttps, rejectVoice]);
+  assert.equal(report.rules[0].onMatch?.kind, 'invalid-rule');
+  assert.deepEqual(report.rules[1].onMatch, { kind: 'reject' });
+  assert.deepEqual(report.coverage.map(({ kind, by }) => ({ kind, by })), [{ kind: 'partial', by: [1] }]);
+
+  const ports = analyzeVoiceAfterInvalidSet([invalidHttps, { ...rejectVoice, port: 443 }, { ...rejectVoice, port: 8443 }]);
+  assert.equal(ports.report.rules[1].onMatch, null);
+  assert.equal(ports.report.rules[0].onMiss, 2);
+  assert.deepEqual(ports.report.rules[2].onMatch, { kind: 'reject' });
+  assert.deepEqual(ports.report.coverage.map(({ kind, by }) => ({ kind, by })), [{ kind: 'partial', by: [2] }]);
+});
+
+test('a disjoint exact domain preserves full coverage after a guarded invalid rule-set match', () => {
+  const { report } = analyzeVoiceAfterInvalidSet([
+    { type: 'logical', mode: 'and', rules: [{ rule_set: 'bad' }, { domain: 'other.example' }], action: 'reject' },
+    rejectVoice,
+  ]);
+  assert.deepEqual(report.coverage.map(({ kind, by }) => ({ kind, by })), [{ kind: 'full', by: [1] }]);
+});
+
+test('omits later coverage when an invalid native condition has no proven miss for the domain', () => {
+  const { report } = analyzeVoiceAfterInvalidSet([
+    { type: 'logical', mode: 'or', rules: [{ rule_set: 'bad' }, { domain_regex: '^voice[.]example$' }], action: 'reject' },
+    rejectVoice,
+  ]);
+  assert.equal(report.rules[0].onMatch?.kind, 'invalid-rule');
+  assert.deepEqual(report.coverage, []);
+});
+
 test('a Route rule receives a declaration error once across nested references to its retained aliases', () => {
   const { expansion, report } = analyze({
     platform: 'macos-standalone', target: baseInput.target,

@@ -1,6 +1,6 @@
 import type { TemplateBusinessRuleSource } from './template-businesses.js';
 import type { TemplateExpansionDiagnostic, TemplateRulePreview } from './template-expansion.js';
-import { anyRouteMatch, implies, knownOverlap, routeMatch, type RouteMatch } from './template-route-match.js';
+import { afterInvalidMatches, anyRouteMatch, implies, knownOverlap, routeMatch, type RouteMatch } from './template-route-match.js';
 import {
   referencedRuleSetTags, routeRuleSetConditions, ruleSetConflictDiagnostics, ruleSetSchemaErrors, type RuleSetConflicts,
 } from './template-rule-sets.js';
@@ -55,14 +55,6 @@ function ruleErrors(rule: TemplateRulePreview, index: number, diagnostics: reado
       : source.kind === 'business' ? source.path : source.location.path;
     return diagnostic.path === path || diagnostic.path.startsWith(`${path}/`);
   });
-}
-
-function afterInvalidMatches(overlap: RouteMatch, invalid: readonly RouteMatch[]): RouteMatch {
-  if (typeof overlap !== 'boolean' && overlap.kind === 'any') {
-    return anyRouteMatch(overlap.terms.map(term => afterInvalidMatches(term, invalid)));
-  }
-  // Only attribute alternatives that were not already intercepted by a known invalid match.
-  return invalid.some(match => knownOverlap(overlap, match) !== false) ? false : overlap;
 }
 
 function describeCoverage(rule: Rule, predecessors: readonly Rule[]): TemplateRouteCoverage | undefined {
