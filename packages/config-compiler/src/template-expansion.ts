@@ -399,7 +399,8 @@ export function expandTemplate({
       inlineRuleSets: structuredClone(objects(route?.rule_set).filter(definition => isInlineRuleSetType(definition.type))),
       dnsServers: structuredClone(objects(object(config.dns) ? config.dns.servers : undefined)) },
     diagnostics,
-    analyzeDns: () => analyzeTemplateDns(dns, dnsRules, analysisDiagnostics, analysisConflicts),
+    analyzeDns: () => analyzeTemplateDns(dns, dnsRules, analysisDiagnostics,
+      { declarations: route?.rule_set, conflicts: analysisConflicts }),
     analyzeRoute: () => analyzeTemplateRoute(structuredClone(routeRules), structuredClone(analysisDiagnostics),
       outboundTypes, fallback, { unavailable: unavailableRuleSets, conflicts: analysisConflicts }),
     exportConfig: () => allowed && json !== undefined

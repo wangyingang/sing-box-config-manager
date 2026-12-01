@@ -177,6 +177,25 @@ function ruleErrors(rule: TemplateRulePreview, index: number, diagnostics: reado
   });
 }
 
+function ruleSetSchemaErrors(declarations: Json | undefined, diagnostics: readonly TemplateExpansionDiagnostic[]) {
+  const errors = new Map<string, TemplateExpansionDiagnostic[]>();
+  if (!Array.isArray(declarations)) return errors;
+
+  for (const diagnostic of diagnostics) {
+    if (diagnostic.code !== 'SCHEMA_INVALID') continue;
+    const match = /^\/route\/rule_set\/(\d+)(?:\/|$)/.exec(diagnostic.path);
+    if (!match) continue;
+    const declaration = declarations[Number(match[1])];
+    if (!object(declaration)) continue;
+    for (const tag of new Set(strings(declaration.tag))) {
+      const previous = errors.get(tag);
+      if (previous) previous.push(diagnostic);
+      else errors.set(tag, [diagnostic]);
+    }
+  }
+  return errors;
+}
+
 function coverageMatch(conditions: Obj): CoverageMatch | undefined {
   const { type, invert, match_response: matchResponse, ...other } = conditions;
   if ((type !== undefined && type !== '' && type !== 'default') || (invert !== undefined && invert !== false)
@@ -261,15 +280,18 @@ function finishRule(rule: number, entry: DnsRule, responses: Responses): Templat
 
 export function analyzeTemplateDns(
   dns: Json | undefined, rules: readonly TemplateRulePreview[], diagnostics: readonly TemplateExpansionDiagnostic[],
-  conflicts: RuleSetConflicts,
+  ruleSets: { declarations: Json | undefined; conflicts: RuleSetConflicts },
 ): TemplateDnsAnalysis {
+  const { declarations, conflicts } = ruleSets;
+  const invalidRuleSets = ruleSetSchemaErrors(declarations, diagnostics);
   const servers = objects(object(dns) ? dns.servers : undefined);
   const final = object(dns) ? dns.final || servers[0]?.tag : undefined;
   const entries = rules.map((rule, index): DnsRule => {
     const { race, speculative } = rule.action;
     const errors = ruleErrors(rule, index, diagnostics);
-    const tags = conflicts.size ? referencedRuleSetTags(rule.conditions, 'dns') : [];
-    return { ...rule, errors: [...errors, ...ruleSetConflictDiagnostics(rule.source, tags, conflicts)],
+    const tags = conflicts.size || invalidRuleSets.size ? referencedRuleSetTags(rule.conditions, 'dns') : [];
+    return { ...rule, errors: [...errors, ...ruleSetConflictDiagnostics(rule.source, tags, conflicts),
+      ...new Set(tags.flatMap(tag => invalidRuleSets.get(tag) ?? []))],
       missingPublicRuleSet: errors.some(error => error.code === 'PUBLIC_RULE_SET_UNKNOWN'),
       coverageMatch: coverageMatch(rule.conditions), option: race === true ? 'race' : speculative === true ? 'speculative' : undefined };
   });

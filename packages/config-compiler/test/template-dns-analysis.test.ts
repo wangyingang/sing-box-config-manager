@@ -56,6 +56,10 @@ test('identifies the template rejection and DNS server selection of a fully cove
   assert.deepEqual(expansion.exportConfig(), exported);
 });
 
+const voiceSitesTemplate = dnsCoverageTemplate.replace('"domain": "ok.example"', '"rule_set": "voice-sites"')
+  .replace('"route": {', `"route": {
+    "rule_set": [{ "type": "inline", "tag": "voice-sites", "rules": [{ "domain": "ok.example" }] }],`);
+
 for (const { name, template, match } of [
   {
     name: 'domain suffix',
@@ -64,9 +68,7 @@ for (const { name, template, match } of [
   },
   {
     name: 'inline rule set',
-    template: dnsCoverageTemplate.replace('"domain": "ok.example"', '"rule_set": "voice-sites"')
-      .replace('"route": {', `"route": {
-    "rule_set": [{ "type": "inline", "tag": "voice-sites", "rules": [{ "domain": "ok.example" }] }],`),
+    template: voiceSitesTemplate,
     match: { ruleSets: ['voice-sites'] },
   },
 ] as const) {
@@ -96,6 +98,29 @@ for (const { name, template, match } of [
     assert.deepEqual(expansion.exportConfig(), exported);
   });
 }
+
+test('does not prove DNS coverage with a rule set rejected by the target Schema', () => {
+  const expansion = expandTemplate({
+    ...ecsInput,
+    template: voiceSitesTemplate.replace('"domain": "ok.example" }]', '"domain": "ok.example", "invert": 7 }]'),
+    businesses: [{
+      id: 'voice',
+      dns: { ruleSets: ['voice-sites'], action: { type: 'route', server: 'dns-business' } },
+      route: { domains: [{ value: 'ok.example' }], action: { type: 'route', outbound: 'direct' } },
+    }],
+  });
+  const exported = expansion.exportConfig();
+  assert.equal(exported.ok, false);
+  const schemaError = exported.diagnostics.find(diagnostic =>
+    diagnostic.code === 'SCHEMA_INVALID' && diagnostic.path === '/route/rule_set/0');
+  assert.ok(schemaError);
+  const report = expansion.analyzeDns();
+  assert.equal(report.status, 'analyzed');
+  assert.deepEqual(report.coverage, []);
+  const [hit, miss] = [...report.branches()];
+  assert.deepEqual(hit.outcome, { kind: 'invalid-rule', rule: 0, diagnostics: [schemaError] });
+  assert.deepEqual(miss.outcome, { kind: 'default', server: 'dns-default' });
+});
 
 test('reports partial coverage and preserves DNS server selection for an uncovered domain', () => {
   const expansion = expandDnsCoverage(['ok.example', 'other.example']);
