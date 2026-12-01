@@ -81,15 +81,26 @@ function isIPv4Network24(subnet: string): boolean {
     && ipaddr.IPv4.isValidFourPartDecimal(subnet.slice(0, -3));
 }
 
+function dnsRuleOption(rule: Node, name: string): Node | undefined {
+  if (rule.type !== 'object') return;
+  // The native JSON decoder also accepts case variants when the caller's Schema allows them.
+  let value: Node | undefined;
+  for (const property of rule.children ?? []) {
+    const [key, field] = property.children ?? [];
+    if (key?.value.toLowerCase() === name) value = field;
+  }
+  return value;
+}
+
 function dnsResponseReferences(rule: Node, response: string | true): Node[] {
-  const action = findNodeAtLocation(rule, ['action']);
-  if (findNodeAtLocation(rule, ['type'])?.value === 'logical') {
-    const children = findNodeAtLocation(rule, ['rules'])?.children ?? [];
+  const action = dnsRuleOption(rule, 'action');
+  if (dnsRuleOption(rule, 'type')?.value === 'logical') {
+    const children = dnsRuleOption(rule, 'rules')?.children ?? [];
     const references = children.flatMap(child => dnsResponseReferences(child, response));
     if (response === true && action?.value === 'respond') references.push(action);
     return references;
   }
-  const match = findNodeAtLocation(rule, ['match_response']);
+  const match = dnsRuleOption(rule, 'match_response');
   if (match?.value === response) return [match];
   if (response === true && action?.value === 'respond' && !(match?.type === 'string' && match.value)) return [action];
   return [];
@@ -205,7 +216,7 @@ export function expandTemplate({
   });
 
   // Only check references that could lose their preceding evaluate due to ECS filtering.
-  const removedTag = removedEvaluate && findNodeAtLocation(removedEvaluate, ['tag'])?.value;
+  const removedTag = removedEvaluate && dnsRuleOption(removedEvaluate, 'tag')?.value;
   const removedResponse = typeof removedTag === 'string' && removedTag ? removedTag : true;
   let hasReplacementResponse = false;
   for (const section of ['dns', 'route'] as const) {
@@ -239,12 +250,15 @@ export function expandTemplate({
               ...parsed.locate(pointer(getNodePath(reference)), reference.offset), message: '此规则引用的 ECS 二次响应已随查询移除' });
           }
         }
-        hasReplacementResponse = rule.action === 'evaluate' && (rule.tag || true) === removedResponse;
+        hasReplacementResponse = dnsRuleOption(node, 'action')?.value === 'evaluate'
+          && (dnsRuleOption(node, 'tag')?.value || true) === removedResponse;
       }
       if (ecsSubnet !== undefined && path === ecsRules?.evaluate.path && object(rule)) {
         rule.client_subnet = ecsSubnet;
         // sing-box rejects a rule that sets a subnet and also asks to remove it.
-        if (rule.remove_client_subnet === true) delete rule.remove_client_subnet;
+        for (const field of Object.keys(rule)) {
+          if (field.toLowerCase() === 'remove_client_subnet' && rule[field] === true) delete rule[field];
+        }
       }
       const location = parsed.locate(path, node.offset);
       preview[section].push(object(rule) ? previewRule(rule, section, location, target.schema)

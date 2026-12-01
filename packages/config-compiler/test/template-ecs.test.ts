@@ -137,4 +137,55 @@ test('reports a surviving fallback that needs the removed ECS response', () => {
   assert.ok(expanded.diagnostics.some(d => d.code === 'TEMPLATE_ECS_RESPONSE_REMOVED'
     && d.path === '/dns/rules/4/rules/0/match_response' && d.line !== undefined));
   assert.equal(expanded.exportConfig().ok, false);
+
+  const alias = expandTemplate({
+    ...options,
+    template: source.replace('"match_response": "second-answer", "response_rcode": "NXDOMAIN"',
+      '"MATCH_RESPONSE": "second-answer", "response_rcode": "NXDOMAIN"'),
+    target: { ...options.target, schema: true },
+    trustedEcsSubnet: null,
+  });
+  assert.ok(alias.diagnostics.some(d => d.code === 'TEMPLATE_ECS_RESPONSE_REMOVED'
+    && d.path === '/dns/rules/4/rules/0/MATCH_RESPONSE'));
+  assert.equal(alias.exportConfig().ok, false);
+});
+
+test('GitHub DNS removes request ECS only when its server action opts in', () => {
+  const source = template
+    .replace('{ "domain": "github.com", "action": "route", "server": "dns-proxy" },',
+      `{ "domain": "ai.example", "action": "route", "server": "dns-proxy" },
+      // @user-dns-rules`)
+    .replace('"rules": [{ "rule_set": "china-ips"',
+      `"rules": [
+      // @user-route-rules
+      { "rule_set": "china-ips"`);
+  const node = { type: 'socks', tag: 'jms-s1', server: '192.0.2.7', server_port: 1080 };
+  for (const [ecsEnabled, trustedEcsSubnet] of [[true, '223.5.5.0/24'], [true, null], [false, '223.5.5.0/24']] as const) {
+    for (const removeClientSubnet of [undefined, false, true]) {
+      const expanded = expandTemplate({
+        ...input, template: source, settings: { ecsEnabled }, trustedEcsSubnet, userOutbounds: [node],
+        businesses: [{
+          id: 'github',
+          dns: {
+            domains: [{ value: 'github.com' }],
+            action: { type: 'route', server: 'dns-proxy',
+              ...(removeClientSubnet !== undefined && { removeClientSubnet }) },
+          },
+          route: { domains: [{ value: 'github.com' }], action: { type: 'route', outbound: 'jms-s1' } },
+        }],
+      });
+      const dns = expanded.preview.dns[1];
+      assert.equal(dns.source.kind, 'business');
+      assert.equal(dns.source.id, 'github');
+      const expectedAction = removeClientSubnet === true
+        ? { action: 'route', server: 'dns-proxy', remove_client_subnet: true }
+        : { action: 'route', server: 'dns-proxy' };
+      assert.deepEqual(dns.action, expectedAction);
+      const exported = expanded.exportConfig();
+      assert.ok(exported.ok, JSON.stringify(exported.diagnostics));
+      const config = JSON.parse(exported.value.json);
+      assert.deepEqual(config.dns.rules[1], { domain_suffix: ['github.com'], ...expectedAction });
+      assert.deepEqual(config.route.rules[0], { domain_suffix: ['github.com'], action: 'route', outbound: 'jms-s1' });
+    }
+  }
 });
