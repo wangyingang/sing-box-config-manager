@@ -1,5 +1,6 @@
 import { canonical, isJson, object, objects, strings } from './json.js';
 import { businessRuleSource, type TemplateBusiness, type TemplateBusinessRuleSource } from './template-businesses.js';
+import { isDomainOnlyInlineRuleSet, isInlineRuleSetType, type UserInlineRuleSet } from './template-inline-rule-sets.js';
 import type { TemplateInspection } from './template-inspection.js';
 import { pointer } from './template-jsonc.js';
 import type { TargetPlatform } from './target-platform.js';
@@ -81,11 +82,12 @@ type Declaration = {
   url?: string;
   signature?: string;
   containsDestinationIP?: boolean;
+  domainOnly?: boolean;
   platforms?: readonly TargetPlatform[];
-  origin: { index: number; tagIndex?: number } | { catalogIndex: number };
+  origin: { index: number; tagIndex?: number } | { catalogIndex: number } | { userInlineIndex: number };
 };
 
-export type RuleSetOrigins = readonly ({ index: number; tagIndices?: number[] } | { catalogIndex: number })[];
+export type RuleSetOrigins = readonly ({ index: number; tagIndices?: number[] } | { catalogIndex: number } | { userInlineIndex: number })[];
 
 /** Map final declaration paths back to the template, after unused candidates were removed. */
 export function ruleSetSourcePath(path: Path, origins: RuleSetOrigins): Path | undefined {
@@ -93,6 +95,7 @@ export function ruleSetSourcePath(path: Path, origins: RuleSetOrigins): Path | u
   const origin = origins[path[2]];
   if (!origin) return;
   if ('catalogIndex' in origin) return ['publicRuleSets', origin.catalogIndex, ...path.slice(3)];
+  if ('userInlineIndex' in origin) return ['userInlineRuleSets', origin.userInlineIndex, ...path.slice(3)];
   const source = [...path];
   source[2] = origin.index;
   if (path[3] === 'tag' && typeof path[4] === 'number' && origin.tagIndices) {
@@ -121,8 +124,11 @@ export function resolveTemplateRuleSets(
   template: TemplateInspection,
   platform: TargetPlatform,
   inactive: Set<string>,
-  catalog: readonly TemplatePublicRuleSet[],
-  businesses: readonly TemplateBusiness[],
+  { catalog, userInlineRuleSets, businesses }: {
+    catalog: readonly TemplatePublicRuleSet[];
+    userInlineRuleSets: readonly UserInlineRuleSet[];
+    businesses: readonly TemplateBusiness[];
+  },
   report: (diagnostic: Diagnostic, business?: TemplateBusinessRuleSource) => void,
 ) {
   const definitions = templateDeclarations(config);
@@ -142,6 +148,20 @@ export function resolveTemplateRuleSets(
   const businessTags = new Map<string, string[]>();
   const generated = new Map<string, Declaration>();
 
+  function register(declaration: Declaration) {
+    const { tag, signature, url } = declaration;
+    const sameTag = byTag.get(tag) ?? [];
+    // Required outbound markers affect the download settings of otherwise identical declarations.
+    if (signature !== undefined && sameTag.some(existing => existing.signature === signature)) return;
+    sameTag.push(declaration);
+    byTag.set(tag, sameTag);
+    if (url) {
+      const sameUrl = byUrl.get(url) ?? [];
+      sameUrl.push(declaration);
+      byUrl.set(url, sameUrl);
+    }
+  }
+
   for (const [index, definition] of definitions.entries()) {
     if (!object(definition)) continue;
     const path = `/route/rule_set/${index}`;
@@ -149,7 +169,9 @@ export function resolveTemplateRuleSets(
     const arrayTag = Array.isArray(rawTag);
     const nativeTags = arrayTag ? rawTag : [rawTag];
     const platforms = platformsByPath.get(path);
-    const inlineIP = !definition.type || definition.type === 'inline' ? containsDestinationIP(definition.rules) : undefined;
+    const inline = isInlineRuleSetType(definition.type);
+    const inlineIP = inline ? containsDestinationIP(definition.rules) : undefined;
+    const domainOnly = inline ? isDomainOnlyInlineRuleSet(definition.rules) : undefined;
     const requiredFields = requiredOutbounds.filter(field => field.startsWith(path + '/'))
       .map(field => field.slice(path.length)).sort();
     const platformSet = platforms ? [...platforms].sort() : null;
@@ -159,21 +181,11 @@ export function resolveTemplateRuleSets(
       const url = effective.type === 'remote' && effective.format !== 'source' && typeof effective.url === 'string'
         ? effective.url : undefined;
       const signature = isJson(effective) ? canonical([effective, platformSet, requiredFields]) : undefined;
-      const declaration: Declaration = {
-        definition, tag, url, signature, containsDestinationIP: inlineIP, platforms,
+      register({
+        definition, tag, url, signature, containsDestinationIP: inlineIP, domainOnly, platforms,
         path: `${path}/tag${arrayTag ? `/${tagIndex}` : ''}`,
         origin: { index, ...(arrayTag && { tagIndex }) },
-      };
-      const sameTag = byTag.get(tag) ?? [];
-      // Required outbound markers affect the download settings of otherwise identical declarations.
-      if (signature !== undefined && sameTag.some(existing => existing.signature === signature)) continue;
-      sameTag.push(declaration);
-      byTag.set(tag, sameTag);
-      if (url) {
-        const sameUrl = byUrl.get(url) ?? [];
-        sameUrl.push(declaration);
-        byUrl.set(url, sameUrl);
-      }
+      });
     }
   }
 
@@ -197,8 +209,8 @@ export function resolveTemplateRuleSets(
     }
     const declaredUsage = entries?.[0].usage;
     const hasIP = declaration.containsDestinationIP ?? (declaredUsage === undefined ? undefined : declaredUsage !== 'domain');
-    if (usage === 'dns-query' && hasIP) {
-      const reason = business ? '包含 IP 匹配，DNS 请求业务只支持纯域名规则集' : '包含目标 IP 匹配，DNS 查询尚无可匹配的响应地址';
+    if (usage === 'dns-query' && (hasIP || business && declaration.domainOnly === false)) {
+      const reason = business ? '应用于 DNS 请求业务时必须只匹配域名' : '包含目标 IP 匹配，DNS 查询尚无可匹配的响应地址';
       report({ severity: 'error', code: 'RULE_SET_USAGE_MISMATCH', path,
         message: `${subject}引用的规则集 ${JSON.stringify(set)} ${reason}` }, business);
     } else if (usage === 'tun-address' && hasIP === false) {
@@ -213,15 +225,41 @@ export function resolveTemplateRuleSets(
     else for (const declaration of declarations) use(declaration, reference);
   }
 
+  // A fixed template rule must name a template declaration. User declarations enter the lookup after that check.
+  for (const { definition, userInlineIndex } of userInlineRuleSets) {
+    const [tag] = strings(definition.tag);
+    const effective = effectiveDefinition(definition, tag);
+    register({
+      definition, tag, signature: isJson(effective) ? canonical([effective, null, []]) : undefined,
+      containsDestinationIP: containsDestinationIP(definition.rules),
+      domainOnly: isDomainOnlyInlineRuleSet(definition.rules),
+      path: pointer(['userInlineRuleSets', userInlineIndex, 'tag', ...(Array.isArray(definition.tag) ? [0] : [])]),
+      origin: { userInlineIndex },
+    });
+  }
+
   for (const [index, business] of businesses.entries()) {
     if (business.enabled === false) continue;
     for (const section of ['dns', 'route'] as const) {
-      const selections = business[section]?.publicRuleSets;
-      if (!selections?.length) continue;
+      const policy = business[section];
+      if (!policy?.ruleSets?.length && !policy?.publicRuleSets?.length) continue;
       const insertion = section === 'dns' ? template.dnsRules : template.routeRules;
       const source = businessRuleSource(business.id, index, section, insertion);
       const tags = new Set<string>();
-      for (const [selectionIndex, id] of selections.entries()) {
+      const usage = section === 'dns' ? 'dns-query' : 'route';
+      for (const [selectionIndex, tag] of (policy.ruleSets ?? []).entries()) {
+        if (!tag.trim()) continue;
+        tags.add(tag);
+        const path = `${source.path}/ruleSets/${selectionIndex}`;
+        const declarations = byTag.get(tag)?.filter(candidate => candidate.domainOnly !== undefined);
+        if (!declarations?.length) {
+          report({ severity: 'error', code: 'BUSINESS_RULE_SET_MISSING', path,
+            message: `业务 ${JSON.stringify(business.id)} 找不到内联规则集 ${JSON.stringify(tag)}` }, source);
+          continue;
+        }
+        for (const declaration of declarations) use(declaration, { tag, usage, path }, source, undefined, !!insertion);
+      }
+      for (const [selectionIndex, id] of (policy.publicRuleSets ?? []).entries()) {
         const path = `${source.path}/publicRuleSets/${selectionIndex}`;
         const catalogSelection = byId.get(id);
         if (!catalogSelection) {
@@ -237,7 +275,7 @@ export function resolveTemplateRuleSets(
           ?? { definition: { type: 'remote', tag: entry.tag, format: 'binary', url: entry.url },
             tag: entry.tag, path: pointer(['publicRuleSets', catalogIndex, 'tag']), origin: { catalogIndex } };
         if (insertion && 'catalogIndex' in declaration.origin) generated.set(entry.url, declaration);
-        use(declaration, { tag: declaration.tag, usage: section === 'dns' ? 'dns-query' : 'route', path },
+        use(declaration, { tag: declaration.tag, usage, path },
           source, entry, !!insertion);
         tags.add(declaration.tag);
       }
@@ -247,6 +285,7 @@ export function resolveTemplateRuleSets(
 
   const retainedByTag = new Map<string, { path: string; refs: Set<string> }>();
   const retainedTemplate = new Map<number, number[]>();
+  const retainedUsers = new Set<number>();
   const output: Obj[] = [];
   const origins: RuleSetOrigins[number][] = [];
   for (const [declaration, refs] of used) {
@@ -260,6 +299,8 @@ export function resolveTemplateRuleSets(
       const retained = retainedTemplate.get(index) ?? [];
       if (tagIndex !== undefined) retained.push(tagIndex);
       retainedTemplate.set(index, retained);
+    } else if ('userInlineIndex' in declaration.origin) {
+      retainedUsers.add(declaration.origin.userInlineIndex);
     }
   }
   for (const [index, definition] of definitions.entries()) {
@@ -277,6 +318,11 @@ export function resolveTemplateRuleSets(
       output.push(definition);
       origins.push({ index });
     }
+  }
+  for (const { definition, userInlineIndex } of userInlineRuleSets) {
+    if (!retainedUsers.has(userInlineIndex)) continue;
+    output.push(definition);
+    origins.push({ userInlineIndex });
   }
   for (const { definition, origin } of generated.values()) {
     output.push(definition);

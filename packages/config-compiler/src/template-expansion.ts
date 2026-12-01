@@ -5,13 +5,14 @@ import { object, objects } from './json.js';
 import { appendDnsServers, preserveImplicitDnsDefault, validateDnsDependencies } from './template-dns.js';
 import { isTargetPlatform, type TargetPlatform } from './target-platform.js';
 import { expandBusinessRules, type TemplateBusiness, type TemplateBusinessRuleSource } from './template-businesses.js';
+import { isInlineRuleSetType, prepareInlineRuleSets, type TemplateInlineRuleSetInputs } from './template-inline-rule-sets.js';
 import { readTemplate } from './template-inspection.js';
 import { expandOutbounds, type TemplateOutboundInputs, type TemplateOutboundPreview } from './template-outbounds.js';
 import { pointer, type TemplateLocation } from './template-jsonc.js';
 import { resolveTemplateRuleSets, ruleSetSourcePath, type RuleSetOrigins, type TemplatePublicRuleSet } from './template-rule-sets.js';
 import type { Diagnostic, Json, Obj } from './types.js';
 
-export interface TemplateExpansionInput extends TemplateOutboundInputs {
+export interface TemplateExpansionInput extends TemplateOutboundInputs, TemplateInlineRuleSetInputs {
   template: string;
   platform: TargetPlatform;
   /** A full version and its corresponding, self-contained JSON Schema. */
@@ -48,6 +49,7 @@ export interface TemplateExpansion {
     dns: readonly TemplateRulePreview[];
     route: readonly TemplateRulePreview[];
     dnsServers: readonly Obj[];
+    inlineRuleSets: readonly Obj[];
   };
   diagnostics: readonly TemplateExpansionDiagnostic[];
   exportConfig(): TemplateExportResult;
@@ -185,14 +187,15 @@ function nodeAtPointer(root: Node, path: string, nearest = false): Node | undefi
 
 /** Expand once for ordered rule preview and repeatable, validated JSON export. */
 export function expandTemplate({
-  template, platform, target, settings, trustedEcsSubnet, businesses = [], userDnsServers, publicRuleSets = [], ...outboundInputs
+  template, platform, target, settings, trustedEcsSubnet, businesses = [], userDnsServers, publicRuleSets = [],
+  inlineRuleSetValues, userInlineRuleSets, ...outboundInputs
 }: TemplateExpansionInput): TemplateExpansion {
   const parsed = readTemplate(template);
   const diagnostics: TemplateExpansionDiagnostic[] = parsed.diagnostics;
   const error = (code: string, path: string, message: string) => diagnostics.push({ severity: 'error', code, path, message });
   const preview: Record<'dns' | 'route', TemplateRulePreview[]> = { dns: [], route: [] };
   if (!parsed.ok) return {
-    preview: { ...preview, dnsServers: [], outbounds: [], defaultOutbound: null, requiredOutbounds: [] },
+    preview: { ...preview, dnsServers: [], inlineRuleSets: [], outbounds: [], defaultOutbound: null, requiredOutbounds: [] },
     diagnostics,
     exportConfig: () => ({ ok: false, diagnostics }),
   };
@@ -240,7 +243,9 @@ export function expandTemplate({
       ?? nodeAtPointer(parsed.root, diagnostic.path.slice(0, diagnostic.path.lastIndexOf('/')));
     diagnostics.push({ ...diagnostic, ...(node && node !== parsed.root && parsed.locate(diagnostic.path, node.offset)) });
   };
-  const ruleSets = resolveTemplateRuleSets(config, parsed.value, platform, inactiveRules, publicRuleSets, businesses, report);
+  const inlineSets = prepareInlineRuleSets(config, parsed.inlineRuleSetSlots, { inlineRuleSetValues, userInlineRuleSets }, report);
+  const ruleSets = resolveTemplateRuleSets(config, parsed.value, platform, inactiveRules,
+    { catalog: publicRuleSets, userInlineRuleSets: inlineSets, businesses }, report);
   const preserveLocalDns = appendDnsServers(config, userDnsServers, report);
   const outbounds = expandOutbounds(config, parsed.value, { platform, inactiveRules, ruleSetOrigins: ruleSets.origins }, outboundInputs, report);
   if (preserveLocalDns) preserveImplicitDnsDefault(config, outbounds.resources);
@@ -327,6 +332,8 @@ export function expandTemplate({
   const version = target.version;
   return {
     preview: { ...preview, ...outbounds.preview,
+      inlineRuleSets: structuredClone(objects(object(config.route) ? config.route.rule_set : undefined)
+        .filter(definition => isInlineRuleSetType(definition.type))),
       dnsServers: structuredClone(objects(object(config.dns) ? config.dns.servers : undefined)) },
     diagnostics,
     exportConfig: () => allowed ? { ok: true, value: { json: JSON.stringify(config), version }, diagnostics } : { ok: false, diagnostics },

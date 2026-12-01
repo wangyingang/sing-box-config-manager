@@ -1,4 +1,5 @@
 import { findNodeAtLocation, findNodeAtOffset, getNodePath, getNodeValue, type JSONPath, type Node } from 'jsonc-parser';
+import { inlineRuleSetTag, isInlineRuleSetType } from './template-inline-rule-sets.js';
 import { missingTemplateRuleSets } from './template-rule-sets.js';
 import type { Obj } from './types.js';
 import { isTargetPlatform, type TargetPlatform } from './target-platform.js';
@@ -15,6 +16,12 @@ export interface TemplateInlineRuleSet {
   tag: string;
   usage: 'domain' | 'ip';
   location: TemplateLocation;
+}
+
+export interface TemplateInlineRuleSetSlot {
+  usage: TemplateInlineRuleSet['usage'];
+  setIndex: number;
+  ruleIndex: number;
 }
 
 export interface TemplateRuleInsertion {
@@ -152,7 +159,8 @@ export function inspectTemplate(source: string): TemplateInspectionResult {
 }
 
 export function readTemplate(source: string): TemplateInspectionResult &
-  ({ ok: true; root: Node; locate: (path: string, offset: number) => TemplateLocation } | { ok: false }) {
+  ({ ok: true; root: Node; locate: (path: string, offset: number) => TemplateLocation;
+    inlineRuleSetSlots: ReadonlyMap<string, readonly TemplateInlineRuleSetSlot[]> } | { ok: false }) {
   const { root, directives, diagnostics, locate, error } = parseTemplateJsonc(source);
   if (!root || diagnostics.length) return { ok: false, diagnostics };
 
@@ -191,6 +199,7 @@ export function readTemplate(source: string): TemplateInspectionResult &
   const insertions: Record<'dns' | 'route', TemplateRuleInsertion | null> = { dns: null, route: null };
   const appendableGroups = new Set<Node>();
   const inlineRuleSets: TemplateInlineRuleSet[] = [];
+  const inlineRuleSetSlots = new Map<string, TemplateInlineRuleSetSlot[]>();
   const platformRestrictions = new Map<Node, TemplatePlatformRestriction>();
   const ecs = new Map<'evaluate' | 'respond', { rule: Node; location: TemplateLocation }>();
   const outboundReferences: { name: string; owner: Node; location: TemplateLocation }[] = [];
@@ -253,22 +262,28 @@ export function readTemplate(source: string): TemplateInspectionResult &
         const rules = target?.parent;
         const set = rules?.parent?.parent;
         const kind = set ? findNodeAtLocation(set, ['type']) : undefined;
-        const tag = textProperty(set, 'tag');
+        const tagNode = set && findNodeAtLocation(set, ['tag']);
+        const tag = inlineRuleSetTag(tagNode && getNodeValue(tagNode));
+        const setIndex = targetPath[2];
+        const ruleIndex = targetPath[4];
         const valid = isObjectStart && rules?.type === 'array'
           && !!set && ruleSets?.type === 'array' && set.parent === ruleSets
           && rules === findNodeAtLocation(set, ['rules'])
-          && (!kind || kind.type === 'string' && ['', 'inline'].includes(kind.value)) && !!tag?.trim();
+          && (!kind || kind.type === 'string' && isInlineRuleSetType(kind.value)) && !!tag;
         if (!set) {
           claim(marker, path, false);
           break;
         }
         const location = claim(marker, path, valid, pointer(getNodePath(set)));
-        if (!location || !tag) break;
+        if (!location || !tag || typeof setIndex !== 'number' || typeof ruleIndex !== 'number') break;
         if (argument !== 'domain' && argument !== 'ip') {
           error('TEMPLATE_MARKER_ARGUMENT', path, offset, `${name} 需要 domain 或 ip`);
           break;
         }
         inlineRuleSets.push({ tag, usage: argument, location });
+        const slots = inlineRuleSetSlots.get(tag) ?? [];
+        slots.push({ usage: argument, setIndex, ruleIndex });
+        inlineRuleSetSlots.set(tag, slots);
         break;
       }
       case '@platforms': {
@@ -383,5 +398,5 @@ export function readTemplate(source: string): TemplateInspectionResult &
   return { ok: true, value: { versionLine, platforms, proxyGroups, inlineRuleSets,
     dnsRules: insertions.dns, routeRules: insertions.route, platformRestrictions: [...platformRestrictions.values()],
     ecsRules: evaluate && respond ? { evaluate: evaluate.location, respond: respond.location } : null,
-    requiredOutbounds: [...requiredOutbounds.values()] }, diagnostics, root, locate };
+    requiredOutbounds: [...requiredOutbounds.values()] }, diagnostics, root, locate, inlineRuleSetSlots };
 }

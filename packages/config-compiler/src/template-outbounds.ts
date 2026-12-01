@@ -131,7 +131,7 @@ function indexResources(config: Obj, templateOutboundCount: number, ruleSetOrigi
         if (first) {
           // Rule-set collisions include the references that kept each declaration.
           if (section[1] === 'rule_set'
-            && (first[0] === 'publicRuleSets' || first[0] === 'route' && first[1] === 'rule_set')) return;
+            && (first[0] === 'publicRuleSets' || first[0] === 'userInlineRuleSets' || first[0] === 'route' && first[1] === 'rule_set')) return;
           report({ severity: 'error', code: 'TAG_DUPLICATE', path: pointer(location),
             message: `资源 tag ${JSON.stringify(localTag)} 重复，首次出现在 ${pointer(first)}` });
         } else tags.set(localTag, location);
