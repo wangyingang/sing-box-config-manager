@@ -3,6 +3,105 @@ import test from 'node:test';
 import { expandTemplate } from '../src/index.js';
 import { ecsInput, ecsTemplate } from './template-ecs-fixture.js';
 
+const dnsCoverageTemplate = `// @sing-box-version 1.14
+{
+  "dns": {
+    "servers": [
+      { "type": "udp", "tag": "dns-default", "server": "192.0.2.53" },
+      { "type": "udp", "tag": "dns-business", "server": "192.0.2.54" }
+    ],
+    "rules": [
+      { "domain": "ok.example", "action": "reject" }
+      // @user-dns-rules
+    ]
+  },
+  "outbounds": [{ "type": "direct", "tag": "direct" }],
+  "route": {
+    "rules": [
+      // @user-route-rules
+    ]
+  }
+}`;
+
+function expandDnsCoverage(domains: readonly string[], template = dnsCoverageTemplate) {
+  return expandTemplate({
+    ...ecsInput, template,
+    businesses: [{
+      id: 'work',
+      dns: { domains: domains.map(value => ({ value, match: 'domain' })),
+        action: { type: 'route', server: 'dns-business' } },
+      route: { domains: [{ value: 'ok.example', match: 'domain' }], action: { type: 'route', outbound: 'direct' } },
+    }],
+  });
+}
+
+test('identifies the template rejection and DNS server selection of a fully covered business', () => {
+  const expansion = expandDnsCoverage(['ok.example']);
+  const exported = expansion.exportConfig();
+  assert.ok(exported.ok, JSON.stringify(exported.diagnostics));
+
+  const report = expansion.analyzeDns();
+  assert.equal(report.status, 'analyzed');
+  assert.equal(report.coverage.length, 1);
+  const [coverage] = report.coverage;
+  assert.equal(coverage.kind, 'full');
+  assert.equal(coverage.business.id, 'work');
+  assert.equal(coverage.business.path, '/businesses/0/dns');
+  assert.equal(coverage.server, 'dns-business');
+  assert.deepEqual(coverage.by, [0]);
+  const blocker = report.rules[coverage.by[0]];
+  assert.deepEqual(blocker.source, { kind: 'template', location: { path: '/dns/rules/0', line: 9, column: 7 } });
+  assert.equal(blocker.action.action, 'reject');
+  assert.ok([...report.branches()].every(({ outcome }) => outcome.kind !== 'route' || outcome.server !== 'dns-business'));
+  assert.deepEqual(expansion.exportConfig(), exported);
+});
+
+test('reports partial coverage and preserves DNS server selection for an uncovered domain', () => {
+  const expansion = expandDnsCoverage(['ok.example', 'other.example']);
+  const exported = expansion.exportConfig();
+  assert.ok(exported.ok, JSON.stringify(exported.diagnostics));
+
+  const report = expansion.analyzeDns();
+  assert.equal(report.status, 'analyzed');
+  assert.deepEqual(report.coverage.map(({ kind, by, business, server }) => ({ kind, by, id: business.id, server })), [
+    { kind: 'partial', by: [0], id: 'work', server: 'dns-business' },
+  ]);
+  const branches = [...report.branches()];
+  assert.ok(branches.some(({ outcome }) => outcome.kind === 'reject' && outcome.rule === 0));
+  assert.deepEqual(branches.filter(({ outcome }) => outcome.kind === 'route'), [{
+    steps: [
+      { kind: 'match', rule: 0, predicate: { kind: 'native', conditions: { domain: 'ok.example' } }, matched: false },
+      { kind: 'match', rule: 1, predicate: { kind: 'native', conditions: { domain: ['ok.example', 'other.example'] } }, matched: true },
+    ],
+    outcome: { kind: 'route', rule: 1, server: 'dns-business', skipsFrom: 2 },
+  }]);
+  assert.deepEqual(expansion.exportConfig(), exported);
+});
+
+test('attributes full coverage across earlier exact-domain rules without a contradictory DNS branch', () => {
+  const template = dnsCoverageTemplate.replace('{ "domain": "ok.example", "action": "reject" }',
+    '{ "domain": "ok.example", "action": "reject" },\n      { "domain": "other.example", "action": "reject" }');
+  const expansion = expandDnsCoverage(['other.example', 'ok.example'], template);
+  assert.ok(expansion.exportConfig().ok, JSON.stringify(expansion.diagnostics));
+  const report = expansion.analyzeDns();
+  assert.equal(report.status, 'analyzed');
+  assert.deepEqual(report.coverage.map(({ kind, by }) => ({ kind, by })), [{ kind: 'full', by: [0, 1] }]);
+  assert.ok([...report.branches()].every(({ outcome }) => outcome.kind !== 'route'));
+});
+
+test('keeps a DNS business reachable after an evaluate or a query-type guarded rejection', () => {
+  for (const action of ['"action": "evaluate", "server": "dns-default", "tag": "early"',
+    '"action": "reject", "query_type": "A"']) {
+    const template = dnsCoverageTemplate.replace('"action": "reject"', action);
+    const expansion = expandDnsCoverage(['ok.example'], template);
+    assert.ok(expansion.exportConfig().ok, JSON.stringify(expansion.diagnostics));
+    const report = expansion.analyzeDns();
+    assert.equal(report.status, 'analyzed');
+    assert.deepEqual(report.coverage, []);
+    assert.ok([...report.branches()].some(({ outcome }) => outcome.kind === 'route' && outcome.server === 'dns-business'));
+  }
+});
+
 test('explains the second query, saved answers and early returns in final DNS order', () => {
   for (const [first, second] of [['first-answer', 'second-answer'], ['before-ecs', 'after-ecs']]) {
     const expanded = expandTemplate({
