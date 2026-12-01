@@ -206,6 +206,7 @@ test('locates resource collisions with native numbered tags and rule-set tag arr
   "dns": { "servers": [{ "type": "local", "tag": "0" }] },
   "route": {
     "final": "another-set",
+    "rules": [{ "rule_set": ["another-set", "proxy"], "action": "reject" }],
     "rule_set": [{
       "type": "remote", "tag": ["another-set", "proxy"], "url": "https://example.net/{tag}.srs"
     }]

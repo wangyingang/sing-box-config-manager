@@ -6,12 +6,15 @@ import { analyzeTemplateDns, type TemplateDnsAnalysis } from './template-dns-ana
 import { appendDnsServers, preserveImplicitDnsDefault, validateDnsDependencies } from './template-dns.js';
 import { isTargetPlatform, type TargetPlatform } from './target-platform.js';
 import { expandBusinessRules, type TemplateBusiness, type TemplateBusinessRuleSource } from './template-businesses.js';
+import { templatePlatformDiagnostics } from './template-platforms.js';
+import { isInlineRuleSetType, prepareInlineRuleSets, type TemplateInlineRuleSetInputs } from './template-inline-rule-sets.js';
 import { readTemplate } from './template-inspection.js';
 import { expandOutbounds, type TemplateOutboundInputs, type TemplateOutboundPreview } from './template-outbounds.js';
-import { pointer, type TemplateLocation } from './template-jsonc.js';
+import { nativeRuleOption, pointer, type TemplateLocation } from './template-jsonc.js';
+import { resolveTemplateRuleSets, ruleSetSourcePath, type RuleSetOrigins, type TemplatePublicRuleSet } from './template-rule-sets.js';
 import type { Diagnostic, Json, Obj } from './types.js';
 
-export interface TemplateExpansionInput extends TemplateOutboundInputs {
+export interface TemplateExpansionInput extends TemplateOutboundInputs, TemplateInlineRuleSetInputs {
   template: string;
   platform: TargetPlatform;
   /** A full version and its corresponding, self-contained JSON Schema. */
@@ -26,6 +29,8 @@ export interface TemplateExpansionInput extends TemplateOutboundInputs {
   trustedEcsSubnet?: string | null;
   /** The caller's business order is shared by DNS and Route. */
   businesses?: readonly TemplateBusiness[];
+  /** Public rule sets available for business selection, identified by stable SRS URL. */
+  publicRuleSets?: readonly TemplatePublicRuleSet[];
   /** Complete native DNS server definitions, in the caller's order. */
   userDnsServers?: readonly Obj[];
 }
@@ -34,6 +39,7 @@ export interface TemplateExpansionDiagnostic extends Diagnostic {
   line?: number;
   column?: number;
   first?: TemplateLocation;
+  platform?: TargetPlatform;
   business?: TemplateBusinessRuleSource;
 }
 
@@ -46,6 +52,7 @@ export interface TemplateExpansion {
     dns: readonly TemplateRulePreview[];
     route: readonly TemplateRulePreview[];
     dnsServers: readonly Obj[];
+    inlineRuleSets: readonly Obj[];
   };
   diagnostics: readonly TemplateExpansionDiagnostic[];
   analyzeDns(): TemplateDnsAnalysis;
@@ -90,26 +97,15 @@ function isIPv4Network24(subnet: string): boolean {
     && ipaddr.IPv4.isValidFourPartDecimal(subnet.slice(0, -3));
 }
 
-function dnsRuleOption(rule: Node, name: string): Node | undefined {
-  if (rule.type !== 'object') return;
-  // The native JSON decoder also accepts case variants when the caller's Schema allows them.
-  let value: Node | undefined;
-  for (const property of rule.children ?? []) {
-    const [key, field] = property.children ?? [];
-    if (key?.value.toLowerCase() === name) value = field;
-  }
-  return value;
-}
-
 function dnsResponseReferences(rule: Node, response: string | true): Node[] {
-  const action = dnsRuleOption(rule, 'action');
-  if (dnsRuleOption(rule, 'type')?.value === 'logical') {
-    const children = dnsRuleOption(rule, 'rules')?.children ?? [];
+  const action = nativeRuleOption(rule, 'action');
+  if (nativeRuleOption(rule, 'type')?.value === 'logical') {
+    const children = nativeRuleOption(rule, 'rules')?.children ?? [];
     const references = children.flatMap(child => dnsResponseReferences(child, response));
     if (response === true && action?.value === 'respond') references.push(action);
     return references;
   }
-  const match = dnsRuleOption(rule, 'match_response');
+  const match = nativeRuleOption(rule, 'match_response');
   if (match?.value === response) return [match];
   if (response === true && action?.value === 'respond' && !(match?.type === 'string' && match.value)) return [action];
   return [];
@@ -157,23 +153,35 @@ function normalizeDnsRuleFields(rule: Obj): Obj {
 }
 
 function locateSchemaError(
-  path: string, root: Node, preview: Record<'dns' | 'route', TemplateRulePreview[]>,
-): { node?: Node; source?: TemplateBusinessRuleSource } {
+  path: string, root: Node, preview: Record<'dns' | 'route', TemplateRulePreview[]>, ruleSetOrigins: RuleSetOrigins,
+): { node?: Node; source?: TemplateBusinessRuleSource; templatePath?: string } {
   const rulePath = /^\/(dns|route)\/rules\/(\d+)(?=\/|$)/.exec(path);
   const source = rulePath && preview[rulePath[1] === 'dns' ? 'dns' : 'route'][Number(rulePath[2])]?.source;
   if (source && source.kind === 'business') return { source };
   const templatePath = rulePath && source
     ? source.location.path + path.slice(rulePath[0].length) : path;
+  const ruleSetPath = /^\/route\/rule_set\/(\d+)(?=\/|$)/.exec(templatePath);
+  if (ruleSetPath) {
+    const [, section, field, index, ...rest] = templatePath.split('/');
+    const parts = [section, field, Number(index), ...rest.map(decodePointerPart)];
+    if (parts[3] === 'tag' && /^\d+$/.test(String(parts[4]))) parts[4] = Number(parts[4]);
+    const mapped = ruleSetSourcePath(parts, ruleSetOrigins);
+    return mapped?.[0] === 'route' ? { node: nodeAtPointer(root, pointer(mapped), true) } : {};
+  }
   const resource = /^\/(?:outbounds|dns\/servers)\/\d+(?=\/|$)/.exec(templatePath);
   if (resource && !nodeAtPointer(root, resource[0])) return {};
-  return { node: nodeAtPointer(root, templatePath, true) };
+  return { node: nodeAtPointer(root, templatePath, true), templatePath };
+}
+
+function decodePointerPart(segment: string): string {
+  return segment.replaceAll('~1', '/').replaceAll('~0', '~');
 }
 
 function nodeAtPointer(root: Node, path: string, nearest = false): Node | undefined {
   let node = root;
   if (!path) return node;
   for (const segment of path.slice(1).split('/')) {
-    const key = segment.replaceAll('~1', '/').replaceAll('~0', '~');
+    const key = decodePointerPart(segment);
     const next = findNodeAtLocation(node, [node.type === 'array' ? Number(key) : key]);
     if (!next) return nearest ? node : undefined;
     node = next;
@@ -183,14 +191,15 @@ function nodeAtPointer(root: Node, path: string, nearest = false): Node | undefi
 
 /** Expand once for ordered rule preview and repeatable, validated JSON export. */
 export function expandTemplate({
-  template, platform, target, settings, trustedEcsSubnet, businesses = [], userDnsServers, ...outboundInputs
+  template, platform, target, settings, trustedEcsSubnet, businesses = [], userDnsServers, publicRuleSets = [],
+  inlineRuleSetValues, userInlineRuleSets, ...outboundInputs
 }: TemplateExpansionInput): TemplateExpansion {
   const parsed = readTemplate(template);
   const diagnostics: TemplateExpansionDiagnostic[] = parsed.diagnostics;
   const error = (code: string, path: string, message: string) => diagnostics.push({ severity: 'error', code, path, message });
   const preview: Record<'dns' | 'route', TemplateRulePreview[]> = { dns: [], route: [] };
   if (!parsed.ok) return {
-    preview: { ...preview, dnsServers: [], outbounds: [], defaultOutbound: null, requiredOutbounds: [] },
+    preview: { ...preview, dnsServers: [], inlineRuleSets: [], outbounds: [], defaultOutbound: null, requiredOutbounds: [] },
     diagnostics,
     analyzeDns: () => ({ status: 'unavailable', diagnostics: structuredClone(diagnostics) }),
     exportConfig: () => ({ ok: false, diagnostics }),
@@ -230,28 +239,35 @@ export function expandTemplate({
       removedEvaluate = nodeAtPointer(parsed.root, evaluatePath);
     }
   }
-  const report = (diagnostic: Diagnostic) => {
+  const platformDiagnostics = templatePlatformDiagnostics(parsed.root, parsed.value, parsed.locate, [platform], inactiveRules);
+  diagnostics.push(...platformDiagnostics.filter(diagnostic => diagnostic.severity === 'error'));
+  const report = (diagnostic: Diagnostic, business?: TemplateBusinessRuleSource) => {
+    if (business) {
+      diagnostics.push({ ...business.insertion, ...diagnostic, business });
+      return;
+    }
     const node = nodeAtPointer(parsed.root, diagnostic.path)
       ?? nodeAtPointer(parsed.root, diagnostic.path.slice(0, diagnostic.path.lastIndexOf('/')));
     diagnostics.push({ ...diagnostic, ...(node && node !== parsed.root && parsed.locate(diagnostic.path, node.offset)) });
   };
+  const inlineSets = prepareInlineRuleSets(config, parsed.inlineRuleSetSlots, { inlineRuleSetValues, userInlineRuleSets }, report);
+  const ruleSets = resolveTemplateRuleSets(config, parsed.value, platform, inactiveRules,
+    { catalog: publicRuleSets, userInlineRuleSets: inlineSets, businesses }, report);
   const preserveLocalDns = appendDnsServers(config, userDnsServers, report);
-  const outbounds = expandOutbounds(config, parsed.value, { platform, inactiveRules }, outboundInputs, report);
+  const outbounds = expandOutbounds(config, parsed.value, { platform, inactiveRules, ruleSetOrigins: ruleSets.origins }, outboundInputs, report);
   if (preserveLocalDns) preserveImplicitDnsDefault(config, outbounds.resources);
   const businessTargets = { dns: new Set(outbounds.resources.dnsServers.keys()), route: outbounds.businessOutboundTags };
 
   // Only check references that could lose their preceding evaluate due to ECS filtering.
-  const removedTag = removedEvaluate && dnsRuleOption(removedEvaluate, 'tag')?.value;
+  const removedTag = removedEvaluate && nativeRuleOption(removedEvaluate, 'tag')?.value;
   const removedResponse = typeof removedTag === 'string' && removedTag ? removedTag : true;
   let hasReplacementResponse = false;
   for (const section of ['dns', 'route'] as const) {
     const options = config[section];
     const nodes = findNodeAtLocation(parsed.root, [section, 'rules'])?.children;
     const insertion = section === 'dns' ? parsed.value.dnsRules : parsed.value.routeRules;
-    const businessRules = expandBusinessRules(section, businesses, insertion, businessTargets[section], diagnostic => {
-      const location = diagnostic.business.insertion;
-      diagnostics.push({ ...location, ...diagnostic });
-    });
+    const businessRules = expandBusinessRules(section, businesses, insertion, platform, businessTargets[section], ruleSets.businessTags,
+      diagnostic => report(diagnostic, diagnostic.business));
     const output: Json[] = [];
     function insertBusinesses() {
       for (const rule of businessRules) {
@@ -275,8 +291,8 @@ export function expandTemplate({
               ...parsed.locate(pointer(getNodePath(reference)), reference.offset), message: '此规则引用的 ECS 二次响应已随查询移除' });
           }
         }
-        hasReplacementResponse = dnsRuleOption(node, 'action')?.value === 'evaluate'
-          && (dnsRuleOption(node, 'tag')?.value || true) === removedResponse;
+        hasReplacementResponse = nativeRuleOption(node, 'action')?.value === 'evaluate'
+          && (nativeRuleOption(node, 'tag')?.value || true) === removedResponse;
       }
       if (ecsSubnet !== undefined && path === ecsRules?.evaluate.path && object(rule)) {
         rule.client_subnet = ecsSubnet;
@@ -305,14 +321,23 @@ export function expandTemplate({
       const validator = compileSchema(target.schema, {
         formatAssertion: 'meta-schema', throwOnInvalidSchema: true, throwOnInvalidRef: true,
       });
+      const invalidTemplatePaths: string[] = [];
       for (const issue of validator.validate(config).errors) {
-        const missingKey = issue.code === 'required-property-error' ? issue.data.key : undefined;
-        const path = issue.data.pointer.replace(/^#/, '') + (typeof missingKey === 'string' ? pointer([missingKey]) : '');
-        const { node, source } = locateSchemaError(path, parsed.root, preview);
+        const property = issue.code === 'required-property-error' || issue.code === 'additional-property-error'
+          ? issue.data.key : undefined;
+        const path = issue.data.pointer.replace(/^#/, '') + (typeof property === 'string' ? pointer([property]) : '');
+        const { node, source, templatePath } = locateSchemaError(path, parsed.root, preview, ruleSets.origins);
+        if (templatePath !== undefined) invalidTemplatePaths.push(templatePath);
         const location = node ? parsed.locate(path, node.offset) : source?.insertion;
         // Library messages can contain input values, including credentials.
         diagnostics.push({ ...location, severity: 'error', code: 'SCHEMA_INVALID', path, ...(source && { business: source }),
           message: `${issue.code}: 不符合目标 Schema 的约束` });
+      }
+      for (const warning of platformDiagnostics) {
+        if (warning.severity === 'warning' && !invalidTemplatePaths.some(path =>
+          warning.path === path || warning.path.startsWith(path + '/') || path.startsWith(warning.path + '/'))) {
+          diagnostics.push(warning);
+        }
       }
     } catch {
       error('TARGET_SCHEMA_INVALID', '/target/schema', '无法使用调用方提供的 Schema 进行离线校验');
@@ -331,6 +356,8 @@ export function expandTemplate({
   const analysisDiagnostics = structuredClone(diagnostics);
   return {
     preview: { ...preview, ...outbounds.preview,
+      inlineRuleSets: structuredClone(objects(object(config.route) ? config.route.rule_set : undefined)
+        .filter(definition => isInlineRuleSetType(definition.type))),
       dnsServers: structuredClone(objects(object(config.dns) ? config.dns.servers : undefined)) },
     diagnostics,
     analyzeDns: () => analyzeTemplateDns(dns, dnsRules, analysisDiagnostics),
