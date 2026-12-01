@@ -85,6 +85,13 @@ const expansion = expandTemplate({
 - `outboundSelections` 以 `@require-outbound` 的名字为键。同名的生效引用共用一次显式选择。可从 `preview.requiredOutbounds` 查看选择及各处原文位置，尚未选择时 `selectedTag` 为 `null`。选择后，在 Route 规则预览中可看到实际出口 tag。
 - `preview.outbounds` 提供展开后的有序出站定义，包含输入的连接参数。`preview.defaultOutbound` 提供 `route.final` 或首个配置出站的实际 tag，两者都未设置时为 `null`。组可通往直连时，诊断显示一条具体路径，其他校验通过后仍可导出。
 
+### 按本次请求生成 ECS 二次查询
+
+- 在 `expandTemplate` 的 `settings.ecsEnabled` 传入用户的开关，在 `trustedEcsSubnet` 传入本次已核验的中国公网 IPv4 `/24` 网络地址。查不到可信网段时传 `null`。调用方负责核验请求来源、地址是否为公网及其归属。
+- ECS 已启用、网段可用且两条 `@with-ecs` 规则均适用于目标平台时，预览和导出保留整对规则。Compiler 只在二次 `evaluate` 上写入 `client_subnet`，同时移除该规则上与之冲突的 `remove_client_subnet: true`。
+- ECS 关闭、网段缺失或配对规则不适用于目标平台时，预览和导出省略整对规则。保留模板的首次查询、响应和回退，也保留其余规则原有的 `remove_client_subnet` 选择。
+- `inspectTemplate` 会报告固定 ECS 网段的字段路径和行列。用户出站的域名解析设置也不能提供固定网段。移除二次查询后，其他保留规则若仍引用已移除的响应，Compiler 会在引用位置报告错误并阻止导出。标记和查询顺序参见[模板作者指南](docs/template-authoring.md#ecs-的两条标记怎样配合)。
+
 ## 从配置选择到完整配置
 
 **Base Template（基础模板）** 提供公共资源、平台 DNS 差异和策略预设。**节点修订（NodeRevision）** 保存某个代理服务器的一版连接信息；Recipe 引用该修订，并为它分配出站 tag，即配置内引用该出站的标识；这个引用称为 **Node Binding（节点绑定）**。

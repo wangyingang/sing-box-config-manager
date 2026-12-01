@@ -388,3 +388,27 @@ test('rejects a pair whose anonymous ECS response can be replaced before respond
   assert.deepEqual(result.diagnostics.map(({ code, path }) => [code, path]),
     [['TEMPLATE_ECS_PAIR_INVALID', '/dns/rules/1']]);
 });
+
+test('locates fixed client subnets even outside the ECS pair', () => {
+  const result = inspectTemplate(`// @sing-box-version 1.14
+{
+  "dns": {
+    "CLIENT_SUBNET": "223.5.5.0/24",
+    "servers": [{ "type": "udp", "client_subnet": "119.29.29.0/24" }],
+    "rules": [
+      // @with-ecs
+      { "action": "evaluate", "tag": "second", "client_subnet": "223.5.5.0/24" },
+      // @with-ecs
+      { "action": "respond", "match_response": "second" }
+    ]
+  },
+  "route": { "default_domain_resolver": { "server": "dns-proxy", "client_subnet": "119.29.29.0/24" } }
+}`);
+  assert.equal(result.ok, false);
+  assert.deepEqual(result.diagnostics.map(({ code, path, line, column }) => ({ code, path, line, column })), [
+    { code: 'TEMPLATE_FIXED_CLIENT_SUBNET', path: '/dns/CLIENT_SUBNET', line: 4, column: 5 },
+    { code: 'TEMPLATE_FIXED_CLIENT_SUBNET', path: '/dns/servers/0/client_subnet', line: 5, column: 34 },
+    { code: 'TEMPLATE_FIXED_CLIENT_SUBNET', path: '/dns/rules/0/client_subnet', line: 8, column: 48 },
+    { code: 'TEMPLATE_FIXED_CLIENT_SUBNET', path: '/route/default_domain_resolver/client_subnet', line: 13, column: 66 },
+  ]);
+});
