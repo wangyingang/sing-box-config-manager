@@ -219,3 +219,28 @@ test('accepts a native single-tag array and ignores an empty IP matcher in a DNS
   assert.deepEqual(JSON.parse(result.value.json).route.rule_set.at(-2).tag, ['aliased-form']);
   assert.deepEqual(expansion.preview.dns[1].conditions, { rule_set: ['empty-ip'] });
 });
+
+test('validates native regex and IP matcher values inside user rule sets', () => {
+  const businesses = [{ id: 'work', route: { ruleSets: ['native'], action: { type: 'reject' } } }] as const;
+  const makeRules = (pattern: string, prefix: string, source: string): Obj[] => [
+    { domain_regex: pattern },
+    { type: 'logical', mode: 'or', rules: [
+      { ip_cidr: ['198.51.100.7', prefix] },
+      { source_ip_cidr: source },
+    ] },
+  ];
+  const rules = makeRules('[', '2001:db8::/129', '999.1.2.3');
+  const draft = expandTemplate({ ...input, businesses, userInlineRuleSets: [{ tag: 'native', rules }] });
+  assert.deepEqual(draft.diagnostics.map(diagnostic => [diagnostic.code, diagnostic.path]), [
+    ['USER_INLINE_RULE_SET_REGEX_INVALID', '/userInlineRuleSets/0/rules/0/domain_regex'],
+    ['USER_INLINE_RULE_SET_IP_INVALID', '/userInlineRuleSets/0/rules/1/rules/0/ip_cidr/1'],
+    ['USER_INLINE_RULE_SET_IP_INVALID', '/userInlineRuleSets/0/rules/1/rules/1/source_ip_cidr'],
+  ]);
+  assert.deepEqual(draft.preview.inlineRuleSets.at(-1)?.rules, rules);
+  assert.equal(draft.exportConfig().ok, false);
+
+  const repaired = expandTemplate({ ...input, businesses, userInlineRuleSets: [{
+    tag: 'native', rules: makeRules('^www\\.example$', '2001:db8::/64', '203.0.113.0/24'),
+  }] }).exportConfig();
+  assert.ok(repaired.ok, JSON.stringify(repaired.diagnostics));
+});

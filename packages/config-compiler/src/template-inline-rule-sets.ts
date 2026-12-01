@@ -1,7 +1,7 @@
 import { object, objects, strings } from './json.js';
 import { inlineRuleSetTag, isInlineRuleSetType, type TemplateInlineRuleSetSlot } from './template-inspection.js';
 import { pointer } from './template-jsonc.js';
-import { matchValueConditions, type TemplateBusinessDomain } from './template-match-values.js';
+import { isIPMatchValue, isRuleRegex, matchValueConditions, type TemplateBusinessDomain } from './template-match-values.js';
 import type { Diagnostic, Json, Obj } from './types.js';
 
 export interface TemplateInlineRuleSetValues {
@@ -17,6 +17,7 @@ export interface TemplateInlineRuleSetInputs {
 }
 
 type Report = (diagnostic: Diagnostic) => void;
+type Path = (string | number)[];
 
 function fillInlineRuleSets(
   config: Obj, slots: ReadonlyMap<string, TemplateInlineRuleSetSlot>,
@@ -57,22 +58,58 @@ function appendInlineRuleSets(config: Obj, definitions: readonly Obj[], report: 
   }
   const additions: Obj[] = [];
   for (const [index, definition] of definitions.entries()) {
-    const path = pointer(['userInlineRuleSets', index]);
+    const path = ['userInlineRuleSets', index];
     if (!object(definition) || !isInlineRuleSetType(definition.type) || !Array.isArray(definition.rules)) {
-      report({ severity: 'error', code: 'USER_INLINE_RULE_SET_INVALID', path,
+      report({ severity: 'error', code: 'USER_INLINE_RULE_SET_INVALID', path: pointer(path),
         message: '用户规则集必须是含 rules 数组的原生内联规则集' });
       continue;
     }
     if (!inlineRuleSetTag(definition.tag)) {
-      report({ severity: 'error', code: 'INLINE_RULE_SET_TAG_INVALID', path: `${path}/tag`,
+      report({ severity: 'error', code: 'INLINE_RULE_SET_TAG_INVALID', path: pointer([...path, 'tag']),
         message: '用户内联规则集必须恰好有一个非空的本地 tag' });
       continue;
     }
+    validateNativeMatchers(definition.rules, [...path, 'rules'], report);
     additions.push(definition);
   }
   if (additions.length) {
     route.rule_set = [...(route.rule_set ?? []), ...structuredClone(additions)];
     config.route = route;
+  }
+}
+
+const nativeMatcherChecks = [
+  {
+    fields: ['domain_regex', 'process_path_regex', 'package_name_regex'],
+    accepts: isRuleRegex, code: 'USER_INLINE_RULE_SET_REGEX_INVALID', message: '用户内联规则集含有无效的 RE2 正则',
+  },
+  {
+    fields: ['ip_cidr', 'source_ip_cidr'],
+    accepts: isIPMatchValue, code: 'USER_INLINE_RULE_SET_IP_INVALID', message: '用户内联规则集的 IP 匹配项必须是 IPv4、IPv6 或 CIDR',
+  },
+];
+
+function validateNativeMatchers(rules: Json[], path: Path, report: Report) {
+  for (const [ruleIndex, rule] of rules.entries()) {
+    if (!object(rule)) continue;
+    const rulePath = [...path, ruleIndex];
+    if (rule.type === 'logical') {
+      if (Array.isArray(rule.rules)) validateNativeMatchers(rule.rules, [...rulePath, 'rules'], report);
+      continue;
+    }
+    for (const { fields, accepts, code, message } of nativeMatcherChecks) {
+      for (const field of fields) {
+        const raw = rule[field];
+        const isList = Array.isArray(raw);
+        const values = isList ? raw : [raw];
+        for (const [index, value] of values.entries()) {
+          // The target Schema validates the shape. Check the meaning of the strings here.
+          if (typeof value !== 'string' || accepts(value)) continue;
+          const location = [...rulePath, field, ...(isList ? [index] : [])];
+          report({ severity: 'error', code, path: pointer(location), message });
+        }
+      }
+    }
   }
 }
 

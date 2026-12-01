@@ -7,7 +7,7 @@ export interface TemplateBusinessDomain {
   match?: 'domain' | 'domain_suffix' | 'domain_regex';
 }
 
-function isDestinationIP(value: string): boolean {
+export function isIPMatchValue(value: string): boolean {
   if (value.trim() !== value) return false;
   const [address, prefix, extra] = value.split('/');
   const ipv6 = address.includes(':');
@@ -20,6 +20,15 @@ function isDestinationIP(value: string): boolean {
   return prefix === undefined || (extra === undefined && /^(0|[1-9]\d*)$/.test(prefix) && Number(prefix) <= (ipv6 ? 128 : 32));
 }
 
+export function isRuleRegex(value: string): boolean {
+  try {
+    RE2JS.compile(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function matchValueConditions(
   domains: readonly TemplateBusinessDomain[], destinationIPs: readonly string[],
   report: (code: string, message: string, ...field: (string | number)[]) => void,
@@ -27,19 +36,15 @@ export function matchValueConditions(
   const fields: Partial<Record<NonNullable<TemplateBusinessDomain['match']>, string[]>> = {};
   for (const [index, { value, match = 'domain_suffix' }] of domains.entries()) {
     if (!value.trim()) continue;
-    if (match === 'domain_regex') {
-      try {
-        RE2JS.compile(value);
-      } catch {
-        report('DOMAIN_REGEX_INVALID', '含有无效的 RE2 域名正则', 'domains', index, 'value');
-      }
+    if (match === 'domain_regex' && !isRuleRegex(value)) {
+      report('DOMAIN_REGEX_INVALID', '含有无效的 RE2 域名正则', 'domains', index, 'value');
     }
     (fields[match] ??= []).push(value);
   }
   const ips: string[] = [];
   for (const [index, value] of destinationIPs.entries()) {
     if (!value.trim()) continue;
-    if (!isDestinationIP(value)) report('DESTINATION_IP_INVALID', '目标 IP 必须是单个 IPv4、IPv6 或 CIDR', 'destinationIPs', index);
+    if (!isIPMatchValue(value)) report('DESTINATION_IP_INVALID', '目标 IP 必须是单个 IPv4、IPv6 或 CIDR', 'destinationIPs', index);
     ips.push(value);
   }
   // Native default rules OR the domain matchers and destination IP prefixes.
