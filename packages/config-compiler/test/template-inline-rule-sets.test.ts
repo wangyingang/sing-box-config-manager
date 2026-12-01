@@ -34,6 +34,26 @@ const template = `// @sing-box-version 1.14
 
 const input = { template, platform: 'macos-standalone', target: { version: '1.14.4', schema } } satisfies TemplateExpansionInput;
 
+test('fills identical same-tag template declarations before the resolver deduplicates them', () => {
+  const declaration = `{ "tag": "shared", "rules": [
+    // @user-values domain
+    { "domain": "placeholder.example" }
+  ] }`;
+  const result = expandTemplate({
+    ...input,
+    template: `// @sing-box-version 1.14
+{ "route": {
+  "rules": [{ "rule_set": "shared", "action": "reject" }],
+  "rule_set": [${declaration}, ${declaration}]
+} }`,
+    inlineRuleSetValues: { shared: { domains: [{ value: 'resolved.example' }] } },
+  }).exportConfig();
+  assert.ok(result.ok, JSON.stringify(result.diagnostics));
+  assert.deepEqual(JSON.parse(result.value.json).route.rule_set, [
+    { tag: 'shared', rules: [{ domain_suffix: ['resolved.example'] }] },
+  ]);
+});
+
 test('fills only the marked rules and restores referenced placeholders when values are cleared', () => {
   const filled = expandTemplate({
     ...input,

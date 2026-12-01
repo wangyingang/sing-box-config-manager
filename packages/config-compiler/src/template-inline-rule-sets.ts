@@ -31,7 +31,7 @@ type Report = (diagnostic: Diagnostic) => void;
 type Path = (string | number)[];
 
 function fillInlineRuleSets(
-  config: Obj, slots: ReadonlyMap<string, TemplateInlineRuleSetSlot>,
+  config: Obj, slots: ReadonlyMap<string, readonly TemplateInlineRuleSetSlot[]>,
   values: NonNullable<TemplateInlineRuleSetInputs['inlineRuleSetValues']>, report: Report,
 ) {
   const ruleSets = object(config.route) && Array.isArray(config.route.rule_set) ? config.route.rule_set : [];
@@ -43,19 +43,23 @@ function fillInlineRuleSets(
       report({ severity: 'error', code: `INLINE_RULE_SET_${code}`, path: pointer(['inlineRuleSetValues', tag, ...field]),
         message: `内联规则集 ${JSON.stringify(tag)}：${message}` });
     }
-    const slot = slots.get(tag);
-    if (!slot) {
+    const placements = slots.get(tag);
+    if (!placements) {
       error('VALUES_UNAVAILABLE', '当前模板没有开放此 tag，请移动或删除原有填写内容');
       continue;
     }
-    const { usage, setIndex, ruleIndex } = slot;
-    if (usage === 'domain' && hasIPs) error('VALUE_KIND', '该占位只接受域名', 'destinationIPs');
-    if (usage === 'ip' && hasDomains) error('VALUE_KIND', '该占位只接受目标 IP 或 CIDR', 'domains');
-    const conditions = matchValueConditions(usage === 'domain' ? domains : [], usage === 'ip' ? destinationIPs : [],
-      error);
-    if (!Object.keys(conditions).length) continue;
-    const definition = ruleSets[setIndex];
-    if (object(definition) && Array.isArray(definition.rules)) definition.rules[ruleIndex] = conditions;
+    // Identical declarations must remain identical after filling, so apply values before resolver deduplication.
+    for (const usage of new Set(placements.map(slot => slot.usage))) {
+      if (usage === 'domain' && hasIPs) error('VALUE_KIND', '该占位只接受域名', 'destinationIPs');
+      if (usage === 'ip' && hasDomains) error('VALUE_KIND', '该占位只接受目标 IP 或 CIDR', 'domains');
+      const conditions = matchValueConditions(usage === 'domain' ? domains : [], usage === 'ip' ? destinationIPs : [], error);
+      if (!Object.keys(conditions).length) continue;
+      for (const slot of placements) {
+        if (slot.usage !== usage) continue;
+        const definition = ruleSets[slot.setIndex];
+        if (object(definition) && Array.isArray(definition.rules)) definition.rules[slot.ruleIndex] = conditions;
+      }
+    }
   }
 }
 
@@ -133,7 +137,7 @@ export function isDomainOnlyInlineRuleSet(rules: Json | undefined): boolean {
 }
 
 export function prepareInlineRuleSets(
-  config: Obj, slots: ReadonlyMap<string, TemplateInlineRuleSetSlot>,
+  config: Obj, slots: ReadonlyMap<string, readonly TemplateInlineRuleSetSlot[]>,
   { inlineRuleSetValues = {}, userInlineRuleSets = [] }: TemplateInlineRuleSetInputs, report: Report,
 ): UserInlineRuleSet[] {
   fillInlineRuleSets(config, slots, inlineRuleSetValues, report);

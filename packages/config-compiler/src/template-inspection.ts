@@ -160,7 +160,7 @@ export function inspectTemplate(source: string): TemplateInspectionResult {
 
 export function readTemplate(source: string): TemplateInspectionResult &
   ({ ok: true; root: Node; locate: (path: string, offset: number) => TemplateLocation;
-    inlineRuleSetSlots: ReadonlyMap<string, TemplateInlineRuleSetSlot> } | { ok: false }) {
+    inlineRuleSetSlots: ReadonlyMap<string, readonly TemplateInlineRuleSetSlot[]> } | { ok: false }) {
   const { root, directives, diagnostics, locate, error } = parseTemplateJsonc(source);
   if (!root || diagnostics.length) return { ok: false, diagnostics };
 
@@ -199,7 +199,7 @@ export function readTemplate(source: string): TemplateInspectionResult &
   const insertions: Record<'dns' | 'route', TemplateRuleInsertion | null> = { dns: null, route: null };
   const appendableGroups = new Set<Node>();
   const inlineRuleSets: TemplateInlineRuleSet[] = [];
-  const inlineRuleSetSlots = new Map<string, TemplateInlineRuleSetSlot>();
+  const inlineRuleSetSlots = new Map<string, TemplateInlineRuleSetSlot[]>();
   const platformRestrictions = new Map<Node, TemplatePlatformRestriction>();
   const ecs = new Map<'evaluate' | 'respond', { rule: Node; location: TemplateLocation }>();
   const outboundReferences: { name: string; owner: Node; location: TemplateLocation }[] = [];
@@ -281,7 +281,9 @@ export function readTemplate(source: string): TemplateInspectionResult &
           break;
         }
         inlineRuleSets.push({ tag, usage: argument, location });
-        inlineRuleSetSlots.set(tag, { usage: argument, setIndex, ruleIndex });
+        const slots = inlineRuleSetSlots.get(tag) ?? [];
+        slots.push({ usage: argument, setIndex, ruleIndex });
+        inlineRuleSetSlots.set(tag, slots);
         break;
       }
       case '@platforms': {
