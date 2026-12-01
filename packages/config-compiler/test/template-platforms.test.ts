@@ -248,3 +248,41 @@ test('reports unsupported preset fields instead of silently broadening a valid m
   assert.ok(expansion.diagnostics.some(d => d.code === 'BUSINESS_PRESET_CONDITION_INVALID'
     && d.path === '/businesses/0/route/preset/conditions/unsupported_condition'));
 });
+
+test('keeps a platform preset, rule set and manual matches as separate alternatives in one business', () => {
+  const businesses = [{
+    id: 'work',
+    route: {
+      ruleSets: ['work-sites'],
+      domains: [{ value: 'work.example' }],
+      preset: { name: 'Work app', platforms: ['android'], conditions: { package_name: 'example.work' } },
+      action: { type: 'route', outbound: 'lan' },
+    },
+  }] satisfies NonNullable<TemplateExpansionInput['businesses']>;
+  const input: TemplateExpansionInput = {
+    template, platform: 'android', target, businesses, userOutbounds: [outbound],
+    outboundSelections: { 'android-proxy': 'proxy' },
+    userInlineRuleSets: [{ type: 'inline', tag: 'work-sites', rules: [{ domain: 'support.example' }] }],
+  };
+  const android = expandTemplate(input).exportConfig();
+  assert.ok(android.ok, JSON.stringify(android.diagnostics));
+  const result = JSON.parse(android.value.json);
+  assert.deepEqual(result.route.rules[2], {
+    type: 'logical', mode: 'or',
+    rules: [{ rule_set: ['work-sites'] }, { domain_suffix: ['work.example'] }, { package_name: 'example.work' }],
+    action: 'route', outbound: 'lan',
+  });
+  assert.equal(result.route.rule_set[0].tag, 'work-sites');
+
+  const windows = expandTemplate({ ...input, platform: 'windows' });
+  assert.equal(windows.exportConfig().ok, false);
+  assert.deepEqual(windows.preview.route[1].conditions.rules, result.route.rules[2].rules);
+  assert.ok(windows.diagnostics.some(d => d.code === 'BUSINESS_PRESET_PLATFORM_UNSUPPORTED'));
+
+  const disabled = expandTemplate({ ...input, platform: 'windows',
+    businesses: [{ ...businesses[0], enabled: false }] });
+  const exported = disabled.exportConfig();
+  assert.ok(exported.ok, JSON.stringify(exported.diagnostics));
+  assert.equal(disabled.preview.route.length, 2);
+  assert.equal(JSON.parse(exported.value.json).route.rule_set, undefined);
+});
