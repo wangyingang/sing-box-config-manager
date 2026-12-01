@@ -91,6 +91,7 @@ function appendMembers(
 function indexResources(config: Obj, templateOutboundCount: number, report: Report) {
   const tags = new Map<string, Path>();
   const outbounds = new Map<string, Resource>();
+  const dnsServers = new Set<string>();
   const dns = object(config.dns) ? config.dns : {};
   const route = object(config.route) ? config.route : {};
   const sections: [Path, Json | undefined][] = [
@@ -130,9 +131,10 @@ function indexResources(config: Obj, templateOutboundCount: number, report: Repo
         } else tags.set(localTag, location);
       });
       if (outbound && !outbounds.has(effectiveTag)) outbounds.set(effectiveTag, resource);
+      if (section[0] === 'dns') dnsServers.add(effectiveTag);
     });
   }
-  return { tags, outbounds };
+  return { tags, outbounds, dnsServers };
 }
 
 function groupEdges(resource: Resource, report: Report): Edge[] {
@@ -202,7 +204,7 @@ export function expandOutbounds(
   config: Obj, template: TemplateInspection, { platform, inactiveRules }: { platform: TargetPlatform; inactiveRules: ReadonlySet<string> },
   { userOutbounds = [], outboundMemberAppends = {}, outboundSelections = {} }: TemplateOutboundInputs,
   report: Report,
-): TemplateOutboundPreview {
+) {
   const templateOutboundCount = Array.isArray(config.outbounds) ? config.outbounds.length : 0;
   if (userOutbounds.length) {
     if (config.outbounds === undefined || Array.isArray(config.outbounds)) {
@@ -215,7 +217,7 @@ export function expandOutbounds(
   const entries = Array.isArray(config.outbounds) ? config.outbounds : [];
   appendMembers(entries, template.proxyGroups, outboundMemberAppends, report);
 
-  const { tags, outbounds } = indexResources(config, templateOutboundCount, report);
+  const { tags, outbounds, dnsServers } = indexResources(config, templateOutboundCount, report);
   const requiredOutbounds: TemplateOutboundSelectionPreview[] = [];
   const bindings = new Map<string, string | null>();
   for (const { name, references } of template.requiredOutbounds) {
@@ -289,9 +291,18 @@ export function expandOutbounds(
 
   const routeFinal = object(config.route) ? config.route.final : undefined;
   const firstTag = object(entries[0]) ? entries[0].tag || '0' : null;
-  return {
+  const preview: TemplateOutboundPreview = {
     outbounds: structuredClone(objects(config.outbounds)),
     defaultOutbound: typeof routeFinal === 'string' && routeFinal ? routeFinal : typeof firstTag === 'string' ? firstTag : null,
     requiredOutbounds,
+  };
+  const businessOutboundTags = new Set<string>();
+  for (const [tag, { definition, path }] of outbounds) {
+    const templateDirect = definition.type === 'direct' && path[0] === 'outbounds' && Number(path[1]) < templateOutboundCount;
+    if (isProxyType(definition.type) || templateDirect) businessOutboundTags.add(tag);
+  }
+  return {
+    preview,
+    businessTargets: { dns: dnsServers, route: businessOutboundTags },
   };
 }

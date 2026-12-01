@@ -22,7 +22,8 @@
   "dependencies": {
     "ipaddr.js": "2.5.0",
     "json-schema-library": "11.6.16",
-    "jsonc-parser": "3.3.1"
+    "jsonc-parser": "3.3.1",
+    "re2js": "2.10.0"
   },
   "devDependencies": {
     "@types/node": "26.6.6",

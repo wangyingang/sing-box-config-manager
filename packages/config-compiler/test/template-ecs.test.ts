@@ -49,7 +49,8 @@ test('uses only the current trusted subnet for the paired ECS rules in preview a
     ] : []), respondFirst, fallback];
     const expanded = expandTemplate({ ...input, settings: ecsSettings, trustedEcsSubnet: subnet });
     assert.deepEqual(expanded.preview.dns.map(rule => ({ ...rule.conditions, ...rule.action })), expected);
-    assert.equal(expanded.preview.dns.at(-2)?.source.location.path, '/dns/rules/4');
+    const firstResponseSource = expanded.preview.dns.at(-2)?.source;
+    assert.equal(firstResponseSource?.kind === 'template' && firstResponseSource.location.path, '/dns/rules/4');
     const result = expanded.exportConfig();
     assert.ok(result.ok, JSON.stringify(result.diagnostics));
     const config = JSON.parse(result.value.json);
@@ -77,7 +78,7 @@ test('keeps the ECS pair only where both rules are active and asks only for surv
     ...input, template: restricted, settings: { ecsEnabled: true }, trustedEcsSubnet: '223.5.5.0/24',
   };
   const android = expandTemplate({ ...options, platform: 'android' });
-  assert.deepEqual(android.preview.dns.map(rule => rule.source.location.path),
+  assert.deepEqual(android.preview.dns.map(({ source }) => source.kind === 'template' && source.location.path),
     ['/dns/rules/0', '/dns/rules/1', '/dns/rules/4', '/dns/rules/5']);
   assert.deepEqual(android.preview.requiredOutbounds, []);
   assert.ok(android.exportConfig().ok, JSON.stringify(android.diagnostics));
@@ -132,7 +133,7 @@ test('reports a surviving fallback that needs the removed ECS response', () => {
   const withEcs = expandTemplate({ ...options, trustedEcsSubnet: '223.5.5.0/24' }).exportConfig();
   assert.ok(withEcs.ok, JSON.stringify(withEcs.diagnostics));
   const expanded = expandTemplate({ ...options, trustedEcsSubnet: null });
-  assert.ok(expanded.preview.dns.some(rule => rule.source.location.path === '/dns/rules/4'));
+  assert.ok(expanded.preview.dns.some(({ source }) => source.kind === 'template' && source.location.path === '/dns/rules/4'));
   assert.ok(expanded.diagnostics.some(d => d.code === 'TEMPLATE_ECS_RESPONSE_REMOVED'
     && d.path === '/dns/rules/4/rules/0/match_response' && d.line !== undefined));
   assert.equal(expanded.exportConfig().ok, false);
