@@ -15,6 +15,9 @@ const bundledSchema = createRequire(pipelineEntry).resolve('#rule-subscription-v
 assert.equal(bundledSchema, fileURLToPath(new URL('../' + schemaName, pipelineEntry)));
 assert.deepEqual(await readFile(bundledSchema), await readFile(join(compiler, schemaName)));
 await import(pipelineEntry.href);
+// Exercise the Compiler's built public entry without permission to start native binaries.
+execFileSync(process.execPath, ['--permission', '--allow-fs-read=*',
+  join(compiler, 'test/package/dns-unsupported-coverage.test.mjs')], { cwd: compiler, stdio: 'inherit' });
 // Route regressions exercise the built Compiler through its public package entry.
 execFileSync(process.execPath, ['--test', join(compiler, 'test/offline/template-route-invalid-coverage.test.mjs')], {
   cwd: compiler, stdio: 'inherit',
