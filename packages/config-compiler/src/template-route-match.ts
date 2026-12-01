@@ -123,22 +123,26 @@ function hasMissWitness(overlap: RouteMatch, guards: readonly RouteMatch[]): boo
     if (typeof term === 'boolean' || term.kind !== 'atom' || !singleValueFields.has(term.field)) return false;
     required.set(term.field, term.key);
   }
-  const excluded = new Map<string, Set<string>>();
-  // Missing every atom suffices to miss all of the guards, including AND/OR combinations.
-  function misses(guard: RouteMatch): boolean {
-    if (typeof guard === 'boolean') return !guard;
-    if (guard.kind !== 'atom') return guard.terms.every(misses);
+  function misses(remaining: readonly RouteMatch[], excluded: ReadonlyMap<string, ReadonlySet<string>>): boolean {
+    if (!remaining.length) return true;
+    const [guard, ...rest] = remaining;
+    if (typeof guard === 'boolean') return !guard && misses(rest, excluded);
+    // An AND misses when any term misses; an OR requires all terms to miss.
+    // Keep each choice isolated so later guards can backtrack to another witness.
+    if (guard.kind !== 'atom') return guard.kind === 'all'
+      ? guard.terms.some(term => misses([term, ...rest], excluded))
+      : misses([...guard.terms, ...rest], excluded);
     // An unknown set can miss on the analyzed branch. This assumption stays attached to the result.
-    if (guard.field === 'rule-set' || guard.field === 'source-rule-set') return true;
+    if (guard.field === 'rule-set' || guard.field === 'source-rule-set') return misses(rest, excluded);
     const choices = singleValueFields.get(guard.field);
     if (choices === undefined || required.get(guard.field) === guard.key) return false;
-    if (required.has(guard.field)) return true;
-    const values = excluded.get(guard.field) ?? new Set<string>();
+    if (required.has(guard.field)) return misses(rest, excluded);
+    const values = new Set(excluded.get(guard.field));
     values.add(guard.key);
-    excluded.set(guard.field, values);
-    return values.size < choices;
+    const next = new Map(excluded).set(guard.field, values);
+    return values.size < choices && misses(rest, next);
   }
-  return guards.every(misses);
+  return misses(guards, new Map());
 }
 
 /** Restrict coverage to the portion that can reach its source after earlier invalid rules miss. */
