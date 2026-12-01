@@ -285,6 +285,7 @@ export function resolveTemplateRuleSets(
   }
 
   const retainedByTag = new Map<string, { path: string; refs: Set<string> }>();
+  const conflicts = new Map<string, Diagnostic>();
   const retainedTemplate = new Map<number, { tagIndex: number; client?: string }[]>();
   const retainedUsers = new Set<number>();
   const output: Obj[] = [];
@@ -334,8 +335,10 @@ export function resolveTemplateRuleSets(
   for (const [declaration, refs] of used) {
     const first = retainedByTag.get(declaration.tag);
     if (first) {
-      report({ severity: 'error', code: 'RULE_SET_TAG_CONFLICT', path: declaration.path,
-        message: `规则集 tag ${JSON.stringify(declaration.tag)} 对应多份声明：${first.path} 由 ${[...first.refs].join('、')} 引用；${declaration.path} 由 ${[...refs].join('、')} 引用` });
+      const diagnostic: Diagnostic = { severity: 'error', code: 'RULE_SET_TAG_CONFLICT', path: declaration.path,
+        message: `规则集 tag ${JSON.stringify(declaration.tag)} 对应多份声明：${first.path} 由 ${[...first.refs].join('、')} 引用；${declaration.path} 由 ${[...refs].join('、')} 引用` };
+      report(diagnostic);
+      conflicts.set(declaration.tag, diagnostic);
     } else retainedByTag.set(declaration.tag, { path: declaration.path, refs });
     if ('index' in declaration.origin) {
       const { index, tagIndex } = declaration.origin;
@@ -383,5 +386,5 @@ export function resolveTemplateRuleSets(
     else report({ severity: 'error', code: 'TEMPLATE_RULE_SETS_INVALID', path: '/route/rule_set',
       message: '模板的 route.rule_set 必须是数组才能加入公共规则集' });
   }
-  return { businessTags, origins, httpClientReferences };
+  return { businessTags, origins, httpClientReferences, conflicts };
 }

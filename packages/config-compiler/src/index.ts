@@ -24,6 +24,9 @@ export { expandTemplate } from './template-expansion.js';
 export type {
   TemplateExpansion, TemplateExpansionDiagnostic, TemplateExpansionInput, TemplateExportResult, TemplateRulePreview,
 } from './template-expansion.js';
+export type {
+  TemplateRouteAnalysis, TemplateRouteCoverage, TemplateRouteOutbound, TemplateRouteOutcome, TemplateRouteStep,
+} from './template-route-analysis.js';
 export type { TemplateOutboundInputs, TemplateOutboundPreview, TemplateOutboundSelectionPreview } from './template-outbounds.js';
 export type { TemplateBusiness, TemplateBusinessDomain, TemplateBusinessRuleSource, TemplatePlatformPreset } from './template-businesses.js';
 export type { TemplatePublicRuleSet } from './template-rule-sets.js';
