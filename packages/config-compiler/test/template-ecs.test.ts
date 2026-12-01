@@ -8,6 +8,7 @@ test('uses only the current trusted subnet for the paired ECS rules in preview a
   const first = { action: 'evaluate', server: 'dns-proxy', tag: 'first-answer', remove_client_subnet: true };
   const respondFirst = { match_response: 'first-answer', action: 'respond' };
   const fallback = { action: 'predefined', rcode: 'SERVFAIL' };
+  const downloads = { tag: 'downloads', domain_resolver: { server: 'dns-proxy' } };
   const settings = { ecsEnabled: true };
   for (const [ecsSettings, subnet] of [
     [settings, '223.5.5.0/24'],
@@ -20,7 +21,7 @@ test('uses only the current trusted subnet for the paired ECS rules in preview a
         action: 'evaluate', server: 'dns-proxy', tag: 'second-answer', client_subnet: subnet },
       { match_response: 'second-answer', response_rcode: 'NOERROR', rule_set: 'china-ips', action: 'respond' },
     ] : []), respondFirst, fallback];
-    const expanded = expandTemplate({ ...input, settings: ecsSettings, trustedEcsSubnet: subnet });
+    const expanded = expandTemplate({ ...input, settings: ecsSettings, trustedEcsSubnet: subnet, userHttpClients: [downloads] });
     assert.deepEqual(expanded.preview.dns.map(rule => ({ ...rule.conditions, ...rule.action })), expected);
     const firstResponseSource = expanded.preview.dns.at(-2)?.source;
     assert.equal(firstResponseSource?.kind === 'template' && firstResponseSource.location.path, '/dns/rules/4');
@@ -28,6 +29,7 @@ test('uses only the current trusted subnet for the paired ECS rules in preview a
     assert.ok(result.ok, JSON.stringify(result.diagnostics));
     const config = JSON.parse(result.value.json);
     assert.deepEqual(config.dns.rules, expected);
+    assert.deepEqual(config.http_clients, [downloads]);
     assert.deepEqual(config.route.rules, [{ rule_set: 'china-ips', action: 'route', outbound: 'direct' }]);
     assert.deepEqual(config.route.rule_set.map((set: { tag: string }) => set.tag), ['china-ips']);
   }
