@@ -102,3 +102,20 @@ test('a later invalid guard can require a different miss of an earlier AND', () 
     { kind: 'partial', by: [2], business: 'voice', outbound: 'egress' },
   ]);
 });
+
+test('many invalid AND guards preserve reachable coverage without enumerating every miss combination', () => {
+  const invalid = { action: 'reject', method: 'invalid-method' };
+  const expansion = expand([
+    ...Array.from({ length: 24 }, (_, index) => ({
+      type: 'logical', mode: 'and', rules: [{ network: 'tcp' }, { port: 443 + index }], ...invalid,
+    })),
+    { network: 'udp', ...invalid },
+    rejectVoice,
+  ]);
+  const start = performance.now();
+  assert.deepEqual(coverage(expansion.analyzeRoute()), [
+    { kind: 'partial', by: [25], business: 'voice', outbound: 'egress' },
+  ]);
+  // The unpruned search takes seconds and doubles with each additional guard.
+  assert.ok(performance.now() - start < 3000, 'Route analysis must prune previously impossible miss branches');
+});

@@ -123,8 +123,20 @@ function hasMissWitness(overlap: RouteMatch, guards: readonly RouteMatch[]): boo
     if (typeof term === 'boolean' || term.kind !== 'atom' || !singleValueFields.has(term.field)) return false;
     required.set(term.field, term.key);
   }
-  function misses(remaining: readonly RouteMatch[], excluded: ReadonlyMap<string, ReadonlySet<string>>): boolean {
+  type Exclusions = ReadonlyMap<string, ReadonlySet<string>>;
+  const failures = new Map<string, Exclusions[]>();
+  function misses(remaining: readonly RouteMatch[], excluded: Exclusions): boolean {
     if (!remaining.length) return true;
+    const key = JSON.stringify(remaining);
+    const previous = failures.get(key) ?? [];
+    // Adding exclusions cannot repair a branch already proven impossible.
+    if (previous.some(failed => [...failed].every(([field, values]) =>
+      [...values].every(value => excluded.get(field)?.has(value))))) return false;
+    if (search(remaining, excluded)) return true;
+    failures.set(key, [...previous, excluded]);
+    return false;
+  }
+  function search(remaining: readonly RouteMatch[], excluded: Exclusions): boolean {
     const [guard, ...rest] = remaining;
     if (typeof guard === 'boolean') return !guard && misses(rest, excluded);
     // An AND misses when any term misses; an OR requires all terms to miss.
