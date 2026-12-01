@@ -1,7 +1,9 @@
 import { canonical, object, objects, strings } from './json.js';
 import type { TemplateBusinessRuleSource } from './template-businesses.js';
 import type { TemplateExpansionDiagnostic, TemplateRulePreview } from './template-expansion.js';
-import { referencedRuleSetTags, ruleSetConflictDiagnostics, type RuleSetConflicts } from './template-rule-sets.js';
+import {
+  referencedRuleSetTags, ruleSetConflictDiagnostics, ruleSetSchemaErrors, type RuleSetConflicts,
+} from './template-rule-sets.js';
 import type { Json, Obj } from './types.js';
 
 /** Zero-based indexes refer to the final DNS order in the report's rules array. */
@@ -180,25 +182,6 @@ function ruleErrors(rule: TemplateRulePreview, finalPath: string, diagnostics: r
       : source.kind === 'business' ? source.path : source.location.path;
     return diagnostic.path === path || diagnostic.path.startsWith(`${path}/`);
   });
-}
-
-function ruleSetSchemaErrors(declarations: Json | undefined, diagnostics: readonly TemplateExpansionDiagnostic[]) {
-  const errors = new Map<string, TemplateExpansionDiagnostic[]>();
-  if (!Array.isArray(declarations)) return errors;
-
-  for (const diagnostic of diagnostics) {
-    if (diagnostic.code !== 'SCHEMA_INVALID') continue;
-    const match = /^\/route\/rule_set\/(\d+)(?:\/|$)/.exec(diagnostic.path);
-    if (!match) continue;
-    const declaration = declarations[Number(match[1])];
-    if (!object(declaration)) continue;
-    for (const tag of new Set(strings(declaration.tag))) {
-      const previous = errors.get(tag);
-      if (previous) previous.push(diagnostic);
-      else errors.set(tag, [diagnostic]);
-    }
-  }
-  return errors;
 }
 
 function coverageMatch(conditions: Obj): CoverageMatch | undefined {

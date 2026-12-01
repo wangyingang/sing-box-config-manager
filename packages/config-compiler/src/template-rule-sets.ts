@@ -106,7 +106,42 @@ export function referencedRuleSetTags(conditions: Obj, section: 'dns' | 'route')
   return [...new Set(ruleReferences(conditions, [], section).map(({ tag }) => tag))];
 }
 
+const routeRuleSetFields = ['type', 'mode', 'rules', 'invert', 'rule_set', 'rule_set_ip_cidr_match_source']
+  .map(name => ({ name, pattern: new RegExp(`^${name}$`, 'iu') }));
+
+/** Give reference lookup and match comparison the same effective rule-set fields. */
+export function routeRuleSetConditions(rule: Obj): Obj {
+  const conditions: Obj = Object.fromEntries(Object.entries(rule).map(([key, value]) => {
+    const field = routeRuleSetFields.find(({ pattern }) => pattern.test(key));
+    return [field?.name ?? key, value];
+  }));
+  if (conditions.type === 'logical' && Array.isArray(conditions.rules)) {
+    conditions.rules = conditions.rules.map(child => object(child) ? routeRuleSetConditions(child) : child);
+  }
+  return conditions;
+}
+
 export type RuleSetConflicts = ReadonlyMap<string, readonly Diagnostic[]>;
+
+/** Schema paths index the retained declarations in the candidate, after pruning and alias selection. */
+export function ruleSetSchemaErrors(declarations: Json | undefined, diagnostics: readonly TemplateExpansionDiagnostic[]) {
+  const errors = new Map<string, TemplateExpansionDiagnostic[]>();
+  if (!Array.isArray(declarations)) return errors;
+
+  for (const diagnostic of diagnostics) {
+    if (diagnostic.code !== 'SCHEMA_INVALID') continue;
+    const match = /^\/route\/rule_set\/(\d+)(?:\/|$)/.exec(diagnostic.path);
+    if (!match) continue;
+    const declaration = declarations[Number(match[1])];
+    if (!object(declaration)) continue;
+    for (const tag of new Set(strings(declaration.tag))) {
+      const previous = errors.get(tag);
+      if (previous) previous.push(diagnostic);
+      else errors.set(tag, [diagnostic]);
+    }
+  }
+  return errors;
+}
 
 export function ruleSetConflictDiagnostics(
   source: TemplateRulePreview['source'], tags: readonly string[], conflicts: RuleSetConflicts,
@@ -494,5 +529,5 @@ export function resolveTemplateRuleSets(
     else report({ severity: 'error', code: 'TEMPLATE_RULE_SETS_INVALID', path: '/route/rule_set',
       message: '模板的 route.rule_set 必须是数组才能加入公共规则集' });
   }
-  return { businessTags, origins, httpClientReferences, conflicts };
+  return { businessTags, origins, httpClientReferences, conflicts, nativeReferenceFields: canMergeAliases };
 }

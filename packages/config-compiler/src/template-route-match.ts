@@ -9,8 +9,10 @@ const destinationFields = new Set(['domain', 'domain_suffix', 'domain_keyword', 
 const independentFields = new Set(['inbound', 'ip_version', 'network', 'auth_user', 'protocol', 'client', 'port',
   'source_port', 'process_name', 'process_path', 'process_path_regex', 'package_name', 'user', 'user_id']);
 
-// These match one value from the connection metadata. Contradictory conjunctions are impossible.
-const singleValueFields = new Set(['network', 'ip_version', 'port', 'source_port', 'domain']);
+// These select one value per connection. Each field admits at least this many distinct values.
+const singleValueFields = new Map([
+  ['network', 2], ['ip_version', 2], ['port', 65535], ['source_port', 65535], ['domain', Infinity],
+]);
 
 function hasConflictingValues(terms: readonly RouteMatch[]): boolean {
   const allowed = new Map<string, Set<string>>();
@@ -104,4 +106,50 @@ export function knownOverlap(left: RouteMatch, right: RouteMatch): RouteMatch {
     return anyRouteMatch(right.terms.map(term => knownOverlap(left, term)));
   }
   return false;
+}
+
+function disjoint(left: RouteMatch, right: RouteMatch): boolean {
+  if (typeof left !== 'boolean' && left.kind === 'any') return left.terms.every(term => disjoint(term, right));
+  if (typeof right !== 'boolean' && right.kind === 'any') return right.terms.every(term => disjoint(left, term));
+  return combine('all', [left, right]) === false;
+}
+
+/** Find one miss branch for a conjunction of exact fields. More complex predicates can remain unproven. */
+function hasMissWitness(overlap: RouteMatch, guards: readonly RouteMatch[]): boolean {
+  const required = new Map<string, string>();
+  const terms = typeof overlap !== 'boolean' && overlap.kind === 'all' ? overlap.terms : [overlap];
+  for (const term of terms) {
+    if (term === true) continue;
+    if (typeof term === 'boolean' || term.kind !== 'atom' || !singleValueFields.has(term.field)) return false;
+    required.set(term.field, term.key);
+  }
+  const excluded = new Map<string, Set<string>>();
+  // Missing every atom suffices to miss all of the guards, including AND/OR combinations.
+  function misses(guard: RouteMatch): boolean {
+    if (typeof guard === 'boolean') return !guard;
+    if (guard.kind !== 'atom') return guard.terms.every(misses);
+    // An unknown set can miss on the analyzed branch. This assumption stays attached to the result.
+    if (guard.field === 'rule-set' || guard.field === 'source-rule-set') return true;
+    const choices = singleValueFields.get(guard.field);
+    if (choices === undefined || required.get(guard.field) === guard.key) return false;
+    if (required.has(guard.field)) return true;
+    const values = excluded.get(guard.field) ?? new Set<string>();
+    values.add(guard.key);
+    excluded.set(guard.field, values);
+    return values.size < choices;
+  }
+  return guards.every(misses);
+}
+
+/** Restrict coverage to the portion that can reach its source after earlier invalid rules miss. */
+export function afterInvalidMatches(overlap: RouteMatch, invalid: readonly RouteMatch[]): RouteMatch {
+  if (overlap === false) return false;
+  if (typeof overlap !== 'boolean' && overlap.kind === 'any') {
+    return anyRouteMatch(overlap.terms.map(term => afterInvalidMatches(term, invalid)));
+  }
+  const guards = invalid.map((match, index) => ({ match, index })).filter(guard => !disjoint(overlap, guard.match));
+  if (!guards.length) return overlap;
+  const matches = guards.map(guard => guard.match);
+  if (implies(overlap, anyRouteMatch(matches)) || !hasMissWitness(overlap, matches)) return false;
+  return combine('all', [overlap, ...guards.map(guard => atom('missed-invalid-rule', guard.index))]);
 }
