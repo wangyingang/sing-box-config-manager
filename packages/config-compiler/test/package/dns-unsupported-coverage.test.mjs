@@ -10,7 +10,7 @@ const rejections = [
 ];
 
 function expand(rules, {
-  id = 'work', ruleSets = ['work-sites'], domain = 'extra.example', domainMatch = 'domain',
+  id = 'work', ruleSets = ['work-sites'], domain = 'extra.example', domainMatch = 'domain', remote = false,
 } = {}) {
   const template = `// @sing-box-version 1.14
 {
@@ -25,9 +25,12 @@ function expand(rules, {
       // @user-dns-rules
     ]
   },
+  ${remote ? '"http_clients": [{"tag":"downloads"}],' : ''}
   "outbounds": [{ "type": "direct", "tag": "egress" }],
   "route": {
-    "rule_set": [{ "type": "inline", "tag": "work-sites", "rules": [{ "domain": "inside.example" }] }],
+    "rule_set": [${JSON.stringify(remote
+      ? { type: 'remote', tag: 'work-sites', url: 'https://rules.example/work.srs', format: 'binary', http_client: 'downloads' }
+      : { type: 'inline', tag: 'work-sites', rules: [{ domain: 'inside.example' }] })}],
     "rules": [
       // @user-route-rules
     ]
@@ -333,3 +336,72 @@ test('a subdomain-only unknown stop leaves the suffix apex to the rejection', ()
     { name: usVoice, type: 'A', outcome: unsupported },
   ], 'partial', nestedBusiness);
 });
+
+// Independent witnesses for the same branch and coverage contract. Membership
+// of the downloaded set is an explicit hypothesis, never read by the compiler.
+for (const [label, condition, hit] of [
+  ['exact', { domain: usVoice }, name => name === usVoice],
+  ['regex', { domain_regex: '^service[.]us[.]voice[.]example[.]com$' }, name => name === usVoice],
+  ['keyword', { domain_keyword: '.us.' }, name => name.includes('.us.')],
+  ['remote set', { rule_set: 'work-sites' }, (_name, member) => member],
+]) {
+  for (const option of [null, 'speculative', 'race']) {
+    test(`business coverage agrees with terminal branches for ${label} and ${option ?? 'ordinary evaluate'}`, () => {
+      const prefix = [{ ...condition, action: 'evaluate', server: 'normal', ...(option && { [option]: true }) },
+        { domain_suffix: nestedBusiness.domain, action: 'reject' }];
+      const expansion = expand(prefix, { ...nestedBusiness, id: 'voice', ruleSets: [], remote: label === 'remote set' });
+      const before = assertDirectExport(expansion, prefix);
+      const report = expansion.analyzeDns();
+      assert.equal(report.status, 'analyzed');
+      const branches = [...report.branches()];
+      for (const [name, member] of [[usVoice, true], [euVoice, false]]) {
+        const first = hit(name, member);
+        const outcomes = branches.filter(b => b.steps.every(step => step.kind !== 'match'
+          || step.matched === (step.rule === 0 ? first : true))).map(b => [b.outcome.kind, b.outcome.rule]);
+        assert.ok(outcomes.length);
+        for (const outcome of outcomes) assert.deepEqual(outcome, first && option ? ['unsupported', 0] : ['reject', 1]);
+      }
+      assert.deepEqual(report.coverage.map(c => [c.kind, c.by, c.business.id, c.server]),
+        [[option ? 'partial' : 'full', [1], 'voice', 'chosen']]);
+      assert.deepEqual(expansion.exportConfig(), before);
+    });
+  }
+}
+
+test('only reachable terminal branches contribute a source after a repeated opaque condition', () => {
+  const gate = { rule_set: 'work-sites' };
+  const prefix = [{ ...gate, action: 'evaluate', speculative: true, server: 'normal' },
+    { ...gate, action: 'reject' }, { domain_suffix: nestedBusiness.domain, action: 'reject' }];
+  const expansion = expand(prefix, { ...nestedBusiness, id: 'voice', ruleSets: [], remote: true });
+  const before = assertDirectExport(expansion, prefix);
+  const report = expansion.analyzeDns();
+  assert.equal(report.status, 'analyzed');
+  assert.ok([...report.branches()].every(b => b.outcome.rule !== 1));
+  assert.deepEqual(report.coverage.map(c => [c.kind, c.by]), [['partial', [2]]]);
+  assert.deepEqual(expansion.exportConfig(), before);
+});
+
+test('coverage can skip unobserved answers while branches still expose each evaluate step', () => {
+  const prefix = Array.from({ length: 40 }, (_, i) => ({ action: 'evaluate', server: 'normal', tag: 'q' + i }));
+  prefix.push({ match_response: 'q39', action: 'route-options', disable_cache: true },
+    { domain_suffix: nestedBusiness.domain, action: 'reject' });
+  const report = expand(prefix, { ...nestedBusiness, id: 'voice', ruleSets: [] }).analyzeDns();
+  assert.equal(report.status, 'analyzed');
+  assert.deepEqual(report.coverage.map(c => [c.kind, c.by]), [['full', [41]]]);
+  assert.equal(report.branches().next().value.steps.filter(s => s.kind === 'evaluate').length, 40);
+});
+
+for (const [condition, business, expected] of [
+  [{ domain_regex: '^service[.]us[.]voice[.]example[.]com$' }, { domainMatch: 'domain', domain: usVoice }, []],
+  [{ domain_regex: '^service[.]us[.]voice[.]example[.]com$' }, { domainMatch: 'domain', domain: euVoice }, ['full']],
+  [{ domain_keyword: 'voice.example.com' }, nestedBusiness, []],
+]) {
+  test(`a known ${business.domain} match or miss also constrains its pattern branch ${JSON.stringify(condition)}`, () => {
+    const prefix = [{ ...condition, action: 'evaluate', server: 'normal', speculative: true },
+      { [business.domainMatch]: business.domain, action: 'reject' }];
+    const report = expand(prefix, { ...business, id: 'voice', ruleSets: [] }).analyzeDns();
+    assert.equal(report.status, 'analyzed');
+    assert.deepEqual(report.coverage.map(c => c.kind), expected);
+    assert.equal([...report.branches()].some(b => b.outcome.kind === 'reject'), expected.length > 0);
+  });
+}
