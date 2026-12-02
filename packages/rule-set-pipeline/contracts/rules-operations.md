@@ -1,6 +1,6 @@
 # 配置驱动操作、状态与版本契约
 
-本页描述 [#128 无变化同步](https://github.com/wangyingang/sing-box-config-manager/issues/128)、[Spec #84](https://github.com/wangyingang/sing-box-config-manager/issues/84)、[Spec #85](https://github.com/wangyingang/sing-box-config-manager/issues/85)、[Spec #86](https://github.com/wangyingang/sing-box-config-manager/issues/86) 及 [Spec #90 恢复修复](https://github.com/wangyingang/sing-box-config-manager/issues/90) 的应用服务结果、自动运行边界及远端持久事实。Compiler 的稳定订阅绑定与固定产物绑定分别接收宿主提供的 Rule Subscription v2 和 Artifact Manifest v2。[Compiler 订阅输入](../../config-compiler/contracts/rule-subscription-v2.md) · [固定产物输入](artifact-manifest-v2.md)
+本页描述 [#128 无变化同步](https://github.com/wangyingang/sing-box-config-manager/issues/128)、[Spec #84](https://github.com/wangyingang/sing-box-config-manager/issues/84)、[Spec #85](https://github.com/wangyingang/sing-box-config-manager/issues/85)、[Spec #86](https://github.com/wangyingang/sing-box-config-manager/issues/86) 及 [Spec #90 恢复修复](https://github.com/wangyingang/sing-box-config-manager/issues/90) 的应用服务结果、自动运行边界及远端持久事实。两种格式的稳定地址记录在交付记录中。配置管理系统使用稳定 SRS 地址构建目录；地址和用途的分工见[规则集交付契约](README.md)。
 
 ## 配置
 
@@ -8,7 +8,7 @@
 
 `target.repository` 固定为 `wangyingang/sing-box-rule-artifacts`，分支为 `main` 或受限的 `acceptance-*`。`ruleSets` 按唯一 ID 声明。各集可共享 `publishPath`，`artifact.json` 和 `artifact.srs` 的最终路径必须唯一。`ruleSets: {}` 表示删除全部，配置缺失或解析失败时停止操作。
 
-来源和规则集的数据选择分别声明。固定 URL 声明 HTTPS 地址、格式及可选 SHA-256 地址。GitHub 分支声明仓库和分支，规则集选择文件和格式。只有 DLC 格式选择命名列表，整文件格式省略 `list`。DLC 标签或 Clash 类型过滤条件参与输入绑定。详见[正式配置与草稿](../README.md#正式配置与草稿)。
+来源和规则集的数据选择分别声明。固定 URL 声明 HTTPS 地址、格式及可选 SHA-256 地址。GitHub 分支声明仓库和分支，规则集选择文件和格式。只有 DLC 格式选择命名列表，整文件格式省略 `list`。DLC 标签或 Clash 类型过滤条件参与输入绑定。详见[正式配置与草稿](../docs/rule-sources.md)。
 
 ## 共同结果
 
@@ -48,9 +48,9 @@ main 的 sync/pin/resume 写入受 `RULE_UPDATE_ENABLED` 控制，cleanup 写入
 
 活动维护先交给 cleanup，确认恢复可写后再调用 sync。仅关联已登记交付、且无整体或逐集共享异常的 pending 可以路由到 sync 恢复。sync 重新读取持久状态并核对原操作、回执、摘要、意图和 heads/CAS。sync 仍 pending、共享状态未明或更新门禁关闭导致登记交付仍待恢复时，停止后续 cleanup。缺少登记依据、损坏、不可读、目标不符及迁移归属未决状态继续阻断。
 
-Actions 的 main 目标使用 `RULE_ARTIFACT_TOKEN`；acceptance-* 目标只使用独立 `RULE_ACCEPTANCE_TOKEN`，缺少时失败，不回落生产凭据。源码配置读取使用工作流 `GITHUB_TOKEN`。隔离 token 只授予产物仓库 Contents 读写权限，但权限范围仍是仓库；分支范围由可信目标校验约束。Secret 的设置位置与最小权限见[模块凭据说明](../README.md#actions-自动与手工运行)。
+Actions 的 main 目标使用 `RULE_ARTIFACT_TOKEN`；acceptance-* 目标只使用独立 `RULE_ACCEPTANCE_TOKEN`，缺少时失败，不回落生产凭据。源码配置读取使用工作流 `GITHUB_TOKEN`。隔离 token 只授予产物仓库 Contents 读写权限，但权限范围仍是仓库；分支范围由可信目标校验约束。Secret 的设置位置与最小权限见[模块凭据说明](../docs/automation.md)。
 
-同一目标的工作流使用同一 concurrency 组，业务远端校验继续生效。Actions 摘要和 JSON artifact 保存实际结果；GitHub 原生失败通知依赖账号设置，不承载独立业务邮件契约。通知设置和手工参数对照见[模块操作说明](../README.md#actions-自动与手工运行)。
+同一目标的工作流使用同一 concurrency 组，业务远端校验继续生效。Actions 摘要和 JSON artifact 保存实际结果；GitHub 原生失败通知依赖账号设置，不承载独立业务邮件契约。通知设置和手工参数对照见[模块操作说明](../docs/automation.md)。
 
 ## 查询
 
@@ -118,7 +118,7 @@ Schema 2 交付记录保存逻辑 ID、candidateId、版本身份、真实来源
 
 ## 证据回读
 
-构建记录（`buildRecord: 3`）保存通过的编译和加载、工具 SHA-256、`native-compile-load-v1` 及构建身份。`readback.json`（`schemaVersion: 3`）记录候选身份、版本、首次发布时间、文件和元数据 commit，以及固定 JSON/SRS 地址的两条正文长度、SHA-256 和逐字节校验记录。清理重写物理地址并记录复验工具。Artifact Manifest v3 直接描述成对文件的固定地址、格式、长度和摘要。从空目标启用的步骤见 [Pipeline README](../README.md#从空产物状态启用新验证策略)。
+构建记录（`buildRecord: 3`）保存通过的编译和加载、工具 SHA-256、`native-compile-load-v1` 及构建身份。`readback.json`（`schemaVersion: 3`）记录候选身份、版本、首次发布时间、文件和元数据 commit，以及固定 JSON/SRS 地址的两条正文长度、SHA-256 和逐字节校验记录。清理重写物理地址并记录复验工具。Artifact Manifest v3 直接描述成对文件的固定地址、格式、长度和摘要。从空目标启用的步骤见 [Pipeline 验证说明](../docs/verification/v4-cutover.md)。
 
 | 操作 | 产物仓库 Raw HTTP 正文核验 |
 | --- | --- |

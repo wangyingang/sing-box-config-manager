@@ -2,11 +2,13 @@
 status: partially superseded by 2026-12-01 Config Compiler redesign
 ---
 
-# 共享节点库采用固定修订引用
+# 共享节点参数，每份配置维护自己的引用
 
-## 2026-12-01 重构决定（已确认，待实现）
+## 重构决定（2026-12-01）
 
 保留节点连接参数可共享、每份配置维护本地 tag、调用方先解析节点再交给 Compiler 的边界。共享范围改为同一用户的多份配置。机场刷新成功后，这些配置下次生成即采用最新连接参数，原先逐份升级固定节点修订的要求退出重构设计。刷新失败时可继续使用最近一次成功同步的参数；成功取得完整清单并确认节点已移除时，保留受影响引用供用户修复，停止用该节点的旧参数生成。
+
+[Spec #186](https://github.com/wangyingang/sing-box-config-manager/issues/186) 已交付按本地 tag 和节点参数编译配置的接口。节点库、机场刷新和受影响配置的提示属于[配置管理需求](../architecture/config-management-redesign-web-needs.md)。
 
 ## 原决定与理由（2026-11-02）
 

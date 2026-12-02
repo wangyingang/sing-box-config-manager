@@ -2,11 +2,13 @@
 status: partially superseded by 2026-12-01 Config Compiler redesign
 ---
 
-# Recipe 管理预设引用与顺序
+# 模板固定规则顺序，用户排列自己的业务
 
-## 2026-12-01 重构决定（已确认，待实现）
+## 重构决定（2026-12-01）
 
 保留用户编排业务和校验资源引用的能力。固定规则的顺序及 DNS、Route 两个插入位置由模板作者决定；用户只排列自己的业务一次，两类规则各自沿用这一顺序。平台预设提供一套匹配条件，用户保留出口和排序。配置下次生成时采用当前正式模板和已选预设的正式内容；更新公共模板会使原本正常的生效订阅生成失败时，阻止覆盖发布。
+
+[Spec #186](https://github.com/wangyingang/sing-box-config-manager/issues/186) 已交付按同一业务顺序插入 DNS 和 Route 规则的能力。模板和预设的草稿、发布及生效订阅检查属于[配置管理需求](../architecture/config-management-redesign-web-needs.md)。
 
 ## 原决定与理由（2026-11-02）
 

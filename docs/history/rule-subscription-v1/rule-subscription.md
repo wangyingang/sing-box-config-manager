@@ -1,6 +1,6 @@
 # Rule Subscription v1
 
-**历史契约，已废止。** 本页及同目录的 Schema、示例记录 #17 的原始交付。以下正文保留当时的分工和行为。现行入口见 [Compiler 的 Rule Subscription v2](../../../packages/config-compiler/contracts/rule-subscription-v2.md) 和 [Pipeline 交付契约](../../../packages/rule-set-pipeline/contracts/README.md)。
+**历史契约，已废止。** 本页及同目录的 Schema、示例记录 #17 的原始交付。以下正文保留当时的分工和行为。维护旧 Recipe 接口时参阅 [Rule Subscription v2](../../../packages/config-compiler/contracts/rule-subscription-v2.md)。JSONC 编译由调用方提供规则集目录，详见 [Config Compiler](../../../packages/config-compiler/README.md)；规则文件的稳定入口见 [Pipeline 交付契约](../../../packages/rule-set-pipeline/contracts/README.md)。
 
 交付范围：[工单 #17](https://github.com/wangyingang/sing-box-config-manager/issues/17)，承接 [Spec #14](https://github.com/wangyingang/sing-box-config-manager/issues/14) 和 [ADR 0006](../../adr/0006-follow-active-rule-subscriptions.md)。
 

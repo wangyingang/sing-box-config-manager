@@ -2,11 +2,13 @@
 status: partially superseded by 2026-12-01 Config Compiler redesign
 ---
 
-# 草稿保存与可交付校验分别处理
+# 配置草稿可预览，校验通过后可导出
 
-## 2026-12-01 重构决定（已确认，待实现）
+## 重构决定（2026-12-01）
 
 保留分步编辑与交付校验的区别。约定允许的局部错误可保存在草稿中并在原位置预览，例如尚未指定的必选出口或不兼容的预设；导入时发现本地 tag 重名仍须改名后保存。导出须通过业务校验和目标版本的 Schema 校验。有限推演由用户按需使用，编译、推演和交付校验均无需调用 `sing-box check`。更新订阅失败时沿用原先的生效设置；设备刷新时若本次生成失败，则保留地址并返回明确的 HTTP 错误。
+
+[Spec #186](https://github.com/wangyingang/sing-box-config-manager/issues/186) 已交付带错误的规则预览、有限推演和导出校验。持久保存草稿、更新生效设置及通过 HTTP 向设备交付配置属于[配置管理需求](../architecture/config-management-redesign-web-needs.md)。
 
 ## 原决定与理由（2026-11-02）
 

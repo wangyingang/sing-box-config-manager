@@ -64,9 +64,9 @@ Skill 要求“发布到 issue tracker”时，创建 GitHub issue；要求“�
 
 GitHub 的 issues 和 PRs 共用编号空间。编号类型不明时，先用 `gh pr view <number>` 解析；确认不是 PR 后再用 `gh issue view <number>`。
 
-## Wayfinding 操作
+## 用 map 工单组织子工单
 
-`/wayfinder` 使用一个 map issue 组织子工单。
+采用 Wayfinding 时，用一个 map 工单组织子工单。下文的 `wayfinder:*` 是该流程专用标签。使用前通过 `gh label list` 核对可用标签；日常工单的分诊标签见[分诊约定](triage-labels.md)。
 
 - Map：使用 `wayfinder:map` 标签，正文维护 Notes、Decisions-so-far 和 Fog。
 - 子工单：以 GitHub sub-issue 关联到 map，使用 `wayfinder:<type>` 标签，type 为 `research`、`prototype`、`grilling` 或 `task`。若无法使用 sub-issues，在 map 正文维护任务列表，并在子工单正文顶部注明 `Part of #<map>`。

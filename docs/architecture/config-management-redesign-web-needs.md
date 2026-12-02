@@ -1,6 +1,6 @@
 # Config Compiler 重构访谈 · 配置管理与 Web App 初始需求
 
-2026-12-01，三个阶段的访谈已结束。本文记录用户和管理员应能完成的操作。页面布局、数据库结构、HTTP 接口形式及普通 Settings 的具体清单留待 Web App 设计。Compiler 的输入和输出见[第二阶段决定](config-compiler-redesign-stage-2.md)，实际使用例见[第三阶段结论](config-compiler-redesign-stage-3.md)。
+2026-12-01，三个阶段的访谈已结束。本文记录用户和管理员应能完成的操作。[Web App](../../apps/web/README.md) 目前只有工作区包声明。登录、编辑页面和设备订阅服务均待实现。页面布局、数据库结构、HTTP 接口形式及普通 Settings 的具体清单留待 Web App 设计。Compiler 的输入和输出见[第二阶段决定](config-compiler-redesign-stage-2.md)，实际使用例见[第三阶段结论](config-compiler-redesign-stage-3.md)。
 
 ## 建立一份自己的配置
 

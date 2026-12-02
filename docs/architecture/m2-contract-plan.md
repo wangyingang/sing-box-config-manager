@@ -4,9 +4,9 @@
 
 本文记录 2026-11-02 的设计背景和当时计划，不作为当前调用说明或待办清单。Recipe／共享节点编译契约已由 [Spec #1](https://github.com/wangyingang/sing-box-config-manager/issues/1) 交付；V2Fly 单列表的规则构建、候选发布、激活、回滚、重建及受控客户端更新已由 [Spec #14](https://github.com/wangyingang/sing-box-config-manager/issues/14) 交付。
 
-后续 [ADR 0006](../adr/0006-follow-active-rule-subscriptions.md) 将当前 Recipe 的系统规则选择改为跟随已激活版本，现通过 Recipe／Template v2 实现；v1 固定产物路径保留兼容。下文 Blackmatrix7 优先、原始 V2Fly Parser 和固定产物引用的计划保留为历史背景，不是当前交付前置条件。首个规则交付的确认范围见[设计基线](rule-set-pipeline-first-delivery.md)。
+当时的 Recipe／Template v2 按 [ADR 0006](../adr/0006-follow-active-rule-subscriptions.md) 消费稳定规则地址。此后 [Spec #186](https://github.com/wangyingang/sing-box-config-manager/issues/186) 交付了从 JSONC 模板生成配置的公开接口，调用方直接传入本次的节点参数与目标 Schema。旧接口的术语见[历史词表](../history/config-recipe-glossary.md)。首个规则文件的交付范围见[Pipeline 设计基线](rule-set-pipeline-first-delivery.md)。
 
-当前调用方式查 [Compiler](../../packages/config-compiler/README.md) 和 [Pipeline](../../packages/rule-set-pipeline/README.md)，决策原因查 [ADR](../adr/)，完成范围查对应验收记录。下文除“后续事项与证据边界”外，均保留设计时的时态、建议和实施顺序；其中“当前”“尚未实现”描述的是当时状态。
+当前调用方式查 [Compiler](../../packages/config-compiler/README.md) 和 [Pipeline](../../packages/rule-set-pipeline/README.md)，决策原因查 [ADR](../adr/)，完成范围查对应验收记录。下文保留 M2 阶段的时态、建议和实施顺序，其中“当前”“尚未实现”均指当时。
 
 ## 基线与范围
 
@@ -92,16 +92,16 @@ M2-01 与 M2-02 可独立设计，但跨模块接口冻结要经过 M2-03／04�
 
 ## 后续事项与证据边界
 
-以下事项尚未因 Spec #1／#14 交付而全部确定，但不阻塞对现有 Compiler 和 Pipeline 行为的解释。已经确认的固定 Profile、共享节点修订、草稿边界和规则自动跟随不重新作为待决问题。
+下表记录 Spec #1 与 #14 交付时仍待澄清的问题。后续访谈确定由调用方提供可信的中国公网 IPv4 `/24` 或 `null`，设备刷新按已生效设置重新生成，普通用户可以登录并管理自己的配置。参见[第三阶段结论](config-compiler-redesign-stage-3.md)和[配置管理需求](config-management-redesign-web-needs.md)。
 
-| 事项 | 当前可以准确说明的内容 | 后续需要澄清的范围 |
+| 事项 | 当时已确定 | 当时待澄清 |
 | --- | --- | --- |
 | 在线入口的 ECS 默认策略 | Compiler 要求显式地址和前缀，或 `null`，没有默认值；样本 `/24` 不是产品设置 | 在线产品是否提供默认前缀、是否允许编辑，以及谁有权设置 |
 | Compiler 升级后的旧快照服务 | 当前渲染会拒绝版本不兼容的快照 | 上线前重新校验全部当前快照，还是保留旧版本执行器；两者影响发布流程和运维成本 |
 | Web 存储与部署 | Web 当前是骨架；本地发布适配器不提供线上事务 | 存储、凭据保护、授权和原生检查执行器的具体部署方案 |
 | Android／App Store 不支持的进程规则 | 现有行为是明确拒绝，不自动删除或替换 | 先取得实际应用与流量用途，再判断可行替代；缺少用途证据时不能直接选择包名或域名 |
 
-自助编辑与多管理者权限属于首期范围外；当前统一管理模式已有明确决定，不作为未决项。原始 Include、`no-resolve` 等来源语义属于后续技术查证，当前首个规则交付不依赖这些 Parser。生产是否已经启用、实际设备加载哪个版本属于运行事实，不能由设计或验收文档推断，也不应作为产品选择交给管理者。
+M2 当时采用统一管理模式，未将自助编辑与多管理者权限纳入首期。原始 Include、`no-resolve` 等来源语义属于后续技术查证，当前首个规则交付不依赖这些 Parser。生产是否已经启用、实际设备加载哪个版本属于运行事实，不能由设计或验收文档推断，也不应作为产品选择交给管理者。
 
 ## 2026-11-02 设计阶段记录
 

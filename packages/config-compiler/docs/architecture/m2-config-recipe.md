@@ -1,10 +1,12 @@
 # M2 Config Recipe 契约草案
 
-后续设计确认（2026-11-03）：[ADR 0006](../../../../docs/adr/0006-follow-active-rule-subscriptions.md)确认 Recipe 的系统规则选择改为自动跟随已激活版本。必要的 Recipe／Template 规则绑定、Compiler 接入和配置快照证据调整纳入[Pipeline 首个完整交付](../../../../docs/architecture/rule-set-pipeline-first-delivery.md)。下文固定规则产物引用保留为 Spec #1 的设计与实现历史；2026-11-04 的 #17 实现显式 v2 订阅绑定与配置发布路径；当前 API 见 [Compiler README](../../README.md#稳定规则订阅recipetemplate-v2)，验收见 [#17 记录](../verification/issue-17.md)。稳定文件的真实发布与激活不在本工单范围。
+本文记录早期 Recipe 接口的演进。新配置采用 [JSONC 模板接口](../jsonc-api.md)。
+
+后续设计确认（2026-11-03）：[ADR 0006](../../../../docs/adr/0006-follow-active-rule-subscriptions.md)确认 Recipe 的系统规则选择改为自动跟随已激活版本。必要的 Recipe／Template 规则绑定、Compiler 接入和配置快照证据调整纳入[Pipeline 首个完整交付](../../../../docs/architecture/rule-set-pipeline-first-delivery.md)。下文固定规则产物引用保留为 Spec #1 的设计与实现历史；2026-11-04 的 #17 实现显式 v2 订阅绑定与配置发布路径；旧版接口用法见[维护说明](../legacy-recipe.md#稳定规则订阅recipetemplate-v2)，验收见 [#17 记录](../verification/issue-17.md)。稳定文件的真实发布与激活不在本工单范围。
 
 设计日期：2026-11-02。本文保留字段与映射设计草案。状态更新：2026-11-03，Spec #1 范围内的 Recipe、Template、NodeRevision 结构校验、固定依赖解析、编辑约束及发布入口已实现并合入 main。
 
-本文的字段示意和接口建议保留设计时的写法，不作为当前 API 使用说明。当前契约由 [recipe-schema.ts](../../src/recipe-schema.ts) 中的封闭结构校验器及导出 TypeScript 类型定义；调用方式和验收记录见 [Compiler README](../../README.md)。上层计划见 [M2 契约与实施计划](../../../../docs/architecture/m2-contract-plan.md)。
+本文的字段示意和接口建议保留设计时的写法，不作为当前 API 使用说明。旧版契约由 [recipe-schema.ts](../../src/recipe-schema.ts) 中的封闭结构校验器及导出 TypeScript 类型定义；调用方式和验收记录见[旧接口](../legacy-recipe.md)和[样本迁移验收](../verification/recipe-migration.md)。上层计划见 [M2 契约与实施计划](../../../../docs/architecture/m2-contract-plan.md)。
 
 ## 三种数据表示
 
@@ -131,4 +133,4 @@ ECS 掩码暂不设默认。缺少产品配置时应报告尚未配置，而不�
 - 缺失具名 DNS 响应、在定义前引用、错误 projection 用途，以及不支持的 Profile 能力均有针对性反例。
 - 保存后修改草稿不影响已固定修订的发布；发布失败和并发激活冲突均不替换旧版本。
 
-以上保留设计阶段提出的验收场景。Spec #1 范围内的结构校验、解析适配器、编辑约束、迁移和本地发布已有实现与测试，交付结果见 [五份样本迁移与 Recipe 发布](../../README.md#五份样本迁移与-recipe-发布)。其中管理授权、订阅访问隔离及线上并发激活冲突仍属应用层后续工作，不在本次完成范围内。
+以上保留设计阶段提出的验收场景。Spec #1 范围内的结构校验、解析适配器、编辑约束、迁移和本地发布已有实现与测试，交付结果见 [五份样本迁移与 Recipe 发布](../verification/recipe-migration.md#五份样本迁移与-recipe-发布)。其中管理授权、订阅访问隔离及线上并发激活冲突仍属应用层后续工作，不在本次完成范围内。

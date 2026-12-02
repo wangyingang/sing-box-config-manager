@@ -1,6 +1,6 @@
 # Config Compiler 重构访谈 · 第二阶段决定
 
-2026-12-01 收束。本文记录已确认的设计，供第三阶段用真实配置场景检验。第一阶段的历史结论见[核心需求](config-compiler-redesign-stage-1.md)。账号、草稿、机场订阅和设备交付见[配置管理与 Web App 初始需求](config-management-redesign-web-needs.md)。
+2026-12-01 收束。本文记录模板标记与调用方分工。[第三阶段](config-compiler-redesign-stage-3.md)用七个场景核对了这些决定，Compiler 的公开接口随后由 [Spec #186](https://github.com/wangyingang/sing-box-config-manager/issues/186) 交付。第一阶段的历史结论见[核心需求](config-compiler-redesign-stage-1.md)。账号、草稿、机场订阅和设备交付见[配置管理与 Web App 初始需求](config-management-redesign-web-needs.md)。
 
 ## 一份配置如何生成
 
@@ -66,9 +66,9 @@ DNS 推演按顺序跟踪 `evaluate` 保存的命名响应和 `respond` 返回�
 
 作者可上传指定完整版本的 Schema 供本人试用。该线后来出现正式版，私有模板仍使用作者所选文件。对外发布前，作者需明确改为跟随公共目录的正式版并通过检查。Compiler 核对模板版本线和实际版本。跨版本线由作者建立新模板、用户自行选择切换时机。同一版本线停用与设备订阅稳定性的关系见[配置管理记录](config-management-redesign-web-needs.md)。
 
-| 仓库现有依据 | 已确认的重构方向 |
+| 访谈时的仓库依据 | 已确认的重构方向 |
 | --- | --- |
-| [ADR 0001](../adr/0001-shared-node-revisions.md)、[当前 Recipe 与依赖校验](../../packages/config-compiler/src/recipe-schema.ts) | 同一用户各份配置采用节点最新同步参数，本地 tag 与分组各自维护。Compiler 接收解析后的节点。 |
+| [ADR 0001](../adr/0001-shared-node-revisions.md)、[旧 Recipe 与依赖校验](../../packages/config-compiler/src/recipe-schema.ts) | 同一用户各份配置采用节点最新同步参数，本地 tag 与分组各自维护。Compiler 接收解析后的节点。 |
 | [ADR 0002](../adr/0002-admin-managed-configurations.md)、[配置管理术语](../../apps/web/GLOSSARY.md) | 从单一管理者变为多账号，普通用户彼此隔离，管理员可代管；鉴权仍归应用层。 |
 | [ADR 0003](../adr/0003-profile-bound-recipes.md)、[ADR 0004](../adr/0004-recipe-controls-preset-order.md) | 平台可在配置中切换。模板作者掌握固定规则顺序和用户可插入的位置；用户只对自己的业务排序。 |
 | [ADR 0005](../adr/0005-structurally-valid-drafts.md)、[D06 组合与发布设计](../../packages/config-compiler/docs/architecture/config-composition-design.md) | 接受有局部错误的草稿。导出以业务及所选版本 Schema 校验为准。设备按已确认意图、本次可信网段及当前正式依赖重新生成。 |
