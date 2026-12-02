@@ -262,13 +262,6 @@ function provenCoverage(predicate: boolean | TemplateDnsPredicate): CoverageProo
     exhaustiveCoverage: false };
 }
 
-function usesQueryTypeOrDnssec(predicate: TemplateDnsPredicate): boolean {
-  if (predicate.kind === 'logical') return predicate.rules.some(usesQueryTypeOrDnssec);
-  const { query_type: queryType, query_dnssec: queryDnssec } = predicate.conditions;
-  if (queryDnssec === true) return true;
-  return Array.isArray(queryType) ? queryType.length > 0 : queryType !== undefined;
-}
-
 function logicalScope(scopes: readonly MatchScope[], mode: 'and' | 'or'): MatchScope {
   const decisive = mode === 'or';
   if (scopes.includes(decisive)) return decisive;
@@ -428,7 +421,7 @@ export function analyzeTemplateDns(
     return { ...rule, errors, missingPublicRuleSet, ...proof,
       exactDomains: missingPublicRuleSet ? undefined : exactRequestDomains(proof),
       requiredDomains: missingPublicRuleSet ? undefined : exactRequestDomains(domainProof),
-      coverageStopPredicate: typeof predicate !== 'boolean' && usesQueryTypeOrDnssec(predicate) ? predicate : undefined,
+      coverageStopPredicate: typeof predicate !== 'boolean' ? predicate : undefined,
       option: race === true ? 'race' : speculative === true ? 'speculative' : undefined };
   });
   const { coverage, unreachable } = describeCoverage(entries, servers);
