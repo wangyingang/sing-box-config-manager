@@ -256,3 +256,32 @@ test('an earlier rejection of the exact domain keeps the speculative query from 
   assert.deepEqual(branches.map(({ outcome }) => outcome.kind), ['reject', 'reject', 'default']);
   assert.deepEqual(report.coverage.map(({ kind }) => kind), ['full']);
 });
+
+for (const { firstSuffix, exactDomain = 'a.example.com', outcome, kind } of [
+  { firstSuffix: 'a.example.com', outcome: 'reject', kind: 'full' },
+  { firstSuffix: '.example.com', outcome: 'reject', kind: 'full' },
+  { firstSuffix: 'sub.example.com', exactDomain: 'a.sub.example.com', outcome: 'reject', kind: 'full' },
+  { firstSuffix: '.a.example.com', outcome: 'unsupported', kind: 'partial' },
+]) {
+  test(`counts a speculative exact-domain stop only if the earlier suffix ${firstSuffix} misses`, () => {
+    const prefix = [
+      { domain_suffix: firstSuffix, action: 'reject' },
+      { ...speculativeExact, domain: exactDomain },
+      { domain_suffix: businessSuffix.domain, action: 'reject' },
+    ];
+    const expansion = expand(prefix, { id: 'voice', ruleSets: [], ...businessSuffix });
+    const report = expansion.analyzeDns();
+    assert.equal(report.status, 'analyzed');
+    const reachable = [...report.branches()].filter(({ steps }) => steps.every(step => step.kind !== 'match'
+      || step.matched === matchesQuery(step.predicate, exactDomain, 'A', false)));
+    assert.deepEqual(reachable.map(branch => branch.outcome.kind), [outcome]);
+    assert.deepEqual(report.coverage.map(coverage => coverage.kind), [kind]);
+  });
+}
+
+test('a speculative query on the apex leaves full coverage of a subdomain-only suffix', () => {
+  assertQueryCoverage({ ...speculativeExact, domain: 'example.com' }, [
+    { name: 'a.example.com', type: 'A', outcome: reject },
+    { name: 'b.example.com', type: 'A', outcome: reject },
+  ], 'full', { domainMatch: 'domain_suffix', domain: '.example.com' });
+});
