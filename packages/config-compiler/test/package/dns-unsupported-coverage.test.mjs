@@ -105,16 +105,15 @@ const speculativeA = { ...evaluatedA, speculative: true };
 const unsupported = { kind: 'unsupported', rule: 0, action: 'evaluate', option: 'speculative' };
 const reject = { kind: 'reject', rule: 1, method: 'default', skipsFrom: 2 };
 
-function matchesVoiceQuery(predicate, queryType) {
+function matchesVoiceQuery(predicate, queryType, dnssecRequested) {
   if (predicate.kind === 'logical') {
     assert.equal(predicate.invert, false);
-    const matches = predicate.rules.map(child => matchesVoiceQuery(child, queryType));
+    const matches = predicate.rules.map(child => matchesVoiceQuery(child, queryType, dnssecRequested));
     return predicate.mode === 'and' ? matches.every(Boolean) : matches.some(Boolean);
   }
   const { domain, domain_suffix: suffix, query_type: guard, query_dnssec: dnssec, invert } = predicate.conditions;
-  // The probe question is a.example with the DNSSEC OK bit set.
   const matched = (domain === undefined || domain === voiceDomain) && (suffix === undefined || voiceDomain.endsWith(suffix))
-    && (guard === undefined || guard === queryType) && (dnssec === undefined || dnssec === true);
+    && (guard === undefined || guard === queryType) && (dnssec === undefined || dnssec === dnssecRequested);
   return invert ? !matched : matched;
 }
 
@@ -150,30 +149,56 @@ for (const { name, first, forA, forAAAA, kind, evaluated = false } of [
       type: 'logical', mode: 'and', rules: [{ domain: 'a.example' }, { query_type: 'A' }] },
     forA: unsupported, forAAAA: reject, kind: 'partial' },
 ]) {
-  test(name, () => {
-    const prefix = [first, { domain: voiceDomain, action: 'reject' }];
-    const expansion = expand(prefix, { id: 'voice', ruleSets: [], domain: voiceDomain });
-    const exported = assertDirectExport(expansion, prefix);
+  test(name, () => assertVoiceQueryCoverage(first, [
+    { type: 'A', outcome: forA, evaluated },
+    { type: 'AAAA', outcome: forAAAA },
+  ], kind));
+}
 
-    const report = expansion.analyzeDns();
-    assert.equal(report.status, 'analyzed');
-    const branches = [...report.branches()];
-    for (const [queryType, expected] of [['A', forA], ['AAAA', forAAAA]]) {
-      const reachable = branches.filter(({ steps }) => steps.every(step => step.kind !== 'match'
-        || step.matched === matchesVoiceQuery(step.predicate, queryType)));
-      assert.ok(reachable.length, queryType);
-      for (const { outcome, steps } of reachable) {
-        assert.deepEqual(outcome, expected, queryType);
-        assert.deepEqual(steps.filter(step => step.kind === 'evaluate').map(step => step.query),
-          evaluated && queryType === 'A' ? [{ rule: 0, server: 'normal', tag: 'first' }] : [], queryType);
-      }
+function assertVoiceQueryCoverage(first, queries, kind) {
+  const prefix = [first, { domain: voiceDomain, action: 'reject' }];
+  const expansion = expand(prefix, { id: 'voice', ruleSets: [], domain: voiceDomain });
+  const exported = assertDirectExport(expansion, prefix);
+
+  const report = expansion.analyzeDns();
+  assert.equal(report.status, 'analyzed');
+  const branches = [...report.branches()];
+  for (const { type, dnssec = true, outcome: expected, evaluated = false } of queries) {
+    const question = `${type} (DNSSEC requested: ${dnssec})`;
+    const reachable = branches.filter(({ steps }) => steps.every(step => step.kind !== 'match'
+      || step.matched === matchesVoiceQuery(step.predicate, type, dnssec)));
+    assert.ok(reachable.length, question);
+    for (const { outcome, steps } of reachable) {
+      assert.deepEqual(outcome, expected, question);
+      assert.deepEqual(steps.filter(step => step.kind === 'evaluate').map(step => step.query),
+        evaluated ? [{ rule: 0, server: 'normal', tag: 'first' }] : [], question);
     }
-    assert.deepEqual(report.coverage.map(({ kind, by, business: { id }, server }) => ({ kind, by, id, server })),
-      kind ? [{ kind, by: [1], id: 'voice', server: 'chosen' }] : []);
-    if (kind === 'partial') assert.doesNotMatch(report.coverage[0].message, /无法.*chosen/);
-    if (kind === 'full') assert.match(report.coverage[0].message, /无法.*chosen/);
-    assert.deepEqual(expansion.exportConfig(), exported);
-  });
+  }
+  assert.deepEqual(report.coverage.map(({ kind, by, business: { id }, server }) => ({ kind, by, id, server })),
+    kind ? [{ kind, by: [1], id: 'voice', server: 'chosen' }] : []);
+  if (kind === 'partial') assert.doesNotMatch(report.coverage[0].message, /无法.*chosen/);
+  if (kind === 'full') assert.match(report.coverage[0].message, /无法.*chosen/);
+  assert.deepEqual(expansion.exportConfig(), exported);
+}
+
+const ordinaryQuery = { domain: voiceDomain, action: 'evaluate', server: 'normal', tag: 'first' };
+const dnssecQuery = { ...ordinaryQuery, query_dnssec: true };
+const speculativeDnssecQuery = { ...dnssecQuery, speculative: true };
+
+for (const { name, first, withDnssec, withoutDnssec, kind, evaluated } of [
+  { name: 'a speculative query guarded only by DNSSEC leaves partial coverage',
+    first: speculativeDnssecQuery, withDnssec: unsupported, withoutDnssec: reject, kind: 'partial' },
+  { name: 'adding an A query-type guard still leaves partial coverage',
+    first: { ...speculativeDnssecQuery, query_type: 'A' }, withDnssec: unsupported, withoutDnssec: reject, kind: 'partial' },
+  { name: 'ordinary DNSSEC evaluation reaches the rejection and proves full coverage',
+    first: dnssecQuery, withDnssec: reject, withoutDnssec: reject, kind: 'full', evaluated: true },
+  { name: 'removing the DNSSEC guard leaves both A queries unknown',
+    first: { ...ordinaryQuery, speculative: true }, withDnssec: unsupported, withoutDnssec: unsupported },
+]) {
+  test(name, () => assertVoiceQueryCoverage(first, [
+    { type: 'A', dnssec: true, outcome: withDnssec, evaluated },
+    { type: 'A', dnssec: false, outcome: withoutDnssec },
+  ], kind));
 }
 
 test('a rejection before the query-type guard already covers the business domain', () => {
