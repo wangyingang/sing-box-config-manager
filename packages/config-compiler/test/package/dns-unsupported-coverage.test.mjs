@@ -149,13 +149,13 @@ for (const { name, first, forA, forAAAA, kind, evaluated = false } of [
       type: 'logical', mode: 'and', rules: [{ domain: 'a.example' }, { query_type: 'A' }] },
     forA: unsupported, forAAAA: reject, kind: 'partial' },
 ]) {
-  test(name, () => assertVoiceQueryCoverage(first, [
+  test(name, () => assertQueryCoverage(first, [
     { type: 'A', outcome: forA, evaluated },
     { type: 'AAAA', outcome: forAAAA },
   ], kind));
 }
 
-function assertVoiceQueryCoverage(first, queries, kind, { domainMatch = 'domain', domain = voiceDomain } = {}) {
+function assertQueryCoverage(first, queries, kind, { domainMatch = 'domain', domain = voiceDomain } = {}) {
   const prefix = [first, { [domainMatch]: domain, action: 'reject' }];
   const expansion = expand(prefix, { id: 'voice', ruleSets: [], domain, domainMatch });
   const exported = assertDirectExport(expansion, prefix);
@@ -195,7 +195,7 @@ for (const { name, first, withDnssec, withoutDnssec, kind, evaluated } of [
   { name: 'removing the DNSSEC guard leaves both A queries unknown',
     first: { ...ordinaryQuery, speculative: true }, withDnssec: unsupported, withoutDnssec: unsupported },
 ]) {
-  test(name, () => assertVoiceQueryCoverage(first, [
+  test(name, () => assertQueryCoverage(first, [
     { type: 'A', dnssec: true, outcome: withDnssec, evaluated },
     { type: 'A', dnssec: false, outcome: withoutDnssec },
   ], kind));
@@ -226,19 +226,33 @@ const businessSuffix = { domainMatch: 'domain_suffix', domain: 'example.com' };
 const exactEvaluation = { ...ordinaryQuery, domain: 'a.example.com' };
 const speculativeExact = { ...exactEvaluation, speculative: true };
 
-for (const { name, first, forA, forB, kind, evaluated } of [
+for (const { name, first, forExactName, forOtherName, kind, evaluated } of [
   { name: 'a speculative query for one exact domain leaves the business suffix partially covered',
-    first: speculativeExact, forA: unsupported, forB: reject, kind: 'partial' },
+    first: speculativeExact, forExactName: unsupported, forOtherName: reject, kind: 'partial' },
   { name: 'ordinary evaluation for one exact domain allows full coverage of the business suffix',
-    first: exactEvaluation, forA: reject, forB: reject, kind: 'full', evaluated: true },
+    first: exactEvaluation, forExactName: reject, forOtherName: reject, kind: 'full', evaluated: true },
   { name: 'a speculative query outside the business suffix allows full coverage',
-    first: { ...speculativeExact, domain: 'a.example.org' }, forA: reject, forB: reject, kind: 'full' },
+    first: { ...speculativeExact, domain: 'a.example.org' }, forExactName: reject, forOtherName: reject, kind: 'full' },
   { name: 'a speculative query for the entire business suffix leaves no proven coverage',
     first: { domain_suffix: businessSuffix.domain, action: 'evaluate', server: 'normal', tag: 'first', speculative: true },
-    forA: unsupported, forB: unsupported },
+    forExactName: unsupported, forOtherName: unsupported },
 ]) {
-  test(name, () => assertVoiceQueryCoverage(first, [
-    { name: 'a.example.com', type: 'A', outcome: forA, evaluated },
-    { name: 'b.example.com', type: 'A', outcome: forB },
+  test(name, () => assertQueryCoverage(first, [
+    { name: 'a.example.com', type: 'A', outcome: forExactName, evaluated },
+    { name: 'b.example.com', type: 'A', outcome: forOtherName },
   ], kind, businessSuffix));
 }
+
+test('an earlier rejection of the exact domain keeps the speculative query from affecting suffix coverage', () => {
+  const prefix = [
+    { domain: 'a.example.com', action: 'reject' },
+    speculativeExact,
+    { domain_suffix: businessSuffix.domain, action: 'reject' },
+  ];
+  const expansion = expand(prefix, { id: 'voice', ruleSets: [], ...businessSuffix });
+  const report = expansion.analyzeDns();
+  assert.equal(report.status, 'analyzed');
+  const branches = [...report.branches()];
+  assert.deepEqual(branches.map(({ outcome }) => outcome.kind), ['reject', 'reject', 'default']);
+  assert.deepEqual(report.coverage.map(({ kind }) => kind), ['full']);
+});
