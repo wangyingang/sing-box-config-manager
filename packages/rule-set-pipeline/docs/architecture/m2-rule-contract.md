@@ -1,10 +1,8 @@
-# M2 Rule IR 与产物契约草案
+# M2 Rule IR 与产物契约草案（2026-11-02）
 
-历史设计边界：本页保留原设计及其验收背景。2026-11-16 配置驱动操作与公开入口以 [当前模块文档](../../README.md) 和 [Spec #84](https://github.com/wangyingang/sing-box-config-manager/issues/84) 为准；本页中的早期操作安排不代表当前实现。
+这份草案记录了最初考虑的规则范围、原始 Include 解析、用途投影和发布方式。后来的[首个完整交付设计](../../../../docs/architecture/rule-set-pipeline-first-delivery.md)选择读取 V2Fly 官方 Release 展开的 `dlc.dat_plain.yml`，在当时的目标列表遇到未知、非法或歧义记录时整次构建失败。当前支持的来源、过滤和转换语义见[规则来源](../rule-sources.md)，候选、更新及稳定地址见[交付契约](../../contracts/README.md)。
 
-本文保留 2026-11-02 更广泛的规则生产设计草案，不作为当前调用说明。后续确认的[首个完整交付](../../../../docs/architecture/rule-set-pipeline-first-delivery.md)采用 V2Fly 官方 Release 的 `dlc.dat_plain.yml`，不自行解析原始 Include、attribute 筛选或 affiliation。下文关于更广泛规则类型、Warning 跳过和原始 Include 解析的内容，不适用于当前 Release YAML 流程：当前目标列表含未知、非法或歧义记录时，整个构建失败。首个纯域名切片已实现远程回读、实际摘要验证和激活门禁，范围与证据见 [Pipeline README](../../README.md)；其他来源及更广泛 Parser 能力不能据此视为已实现。
-
-设计日期：2026-11-02。状态更新：2026-11-03，Compiler 消费所需的[最小固定产物 Manifest v1 契约](https://github.com/wangyingang/sing-box-config-manager/blob/805ad0d40cbd93e7a3caedca8633ba7b42522c05/packages/rule-set-pipeline/contracts/README.md)及其结构、固定版本、用途和能力校验已实现。2026-11-04，#17 新增 [Rule Subscription v1](../../../../docs/history/rule-subscription-v1/rule-subscription.md) 及 Recipe／Compiler v2 消费路径，与不可变 Manifest 分别管理。本文保留更完整的 Rule IR、Parser、产物生产与发布设计草案；这些后续契约尚未全部定稿，旧 Pipeline 尚未迁移。上层计划见 [M2 契约与实施计划](../../../../docs/architecture/m2-contract-plan.md)。
+2026-11-03，Compiler 实现了[最小 Manifest v1](https://github.com/wangyingang/sing-box-config-manager/blob/805ad0d40cbd93e7a3caedca8633ba7b42522c05/packages/rule-set-pipeline/contracts/README.md)的结构、固定版本、用途和能力校验。11-04 的 #17 增加 [Rule Subscription v1](../../../../docs/history/rule-subscription-v1/rule-subscription.md) 和旧 Recipe 的消费路径。以下为当时的原始提案，相关里程碑见 [M2 契约与实施计划](../../../../docs/architecture/m2-contract-plan.md)。
 
 ## Rule Source 与规则集身份
 
@@ -105,4 +103,4 @@ D06 接收宿主提供的产物元数据，不下载并验证文件。Recipe 入
 - 相同固定输入与构建版本产生相同产物字节；不会因输入枚举次序改变集合语义或摘要。
 - 旧 Pipeline 的有意修复逐项记录差异；不能修改 golden 来掩盖 Compiler 策略顺序变化。
 
-这些是 2026-11-02 设计阶段提出的验收条件，当时未执行新 Parser、Projection 或发布流程。后续首个纯域名切片的实际交付及验收见 [Pipeline README](../../README.md)，本段不作为当前待办或当前测试结果。
+这些是 2026-11-02 设计阶段提出的验收条件，当时未执行新 Parser、Projection 或发布流程。后续首个纯域名切片的实际交付及验收见 [#18 候选回读](../verification/issue-18.md)与 [#19 激活记录](../verification/issue-19.md)，本段不作为当前待办或当前测试结果。

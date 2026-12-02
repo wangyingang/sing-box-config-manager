@@ -1,6 +1,6 @@
 # Config Compiler 重构访谈 · 第三阶段结论
 
-2026-12-01，三个阶段的设计访谈结束。本文记录七个使用场景的结论，以及它们与仓库实现 `a47bbdb` 的差异。场景对照了 2026-11-30 的[设计交接文档](../history/config-compiler-handoff-2026-11-30/config-compiler-design-handoff-2026-11-30.md)和[最终参考配置](../history/config-compiler-handoff-2026-11-30/config-common.jsonc)。核对范围是规则、引用、顺序和已确认的产品行为；设备和网络表现另列在文末。
+2026-12-01，三个阶段的设计访谈结束。本文记录七个使用场景的结论，以及它们与重构前实现 `a47bbdb` 的差异。场景对照了 2026-11-30 的[设计交接文档](../history/config-compiler-handoff-2026-11-30/config-compiler-design-handoff-2026-11-30.md)和[最终参考配置](../history/config-compiler-handoff-2026-11-30/config-common.jsonc)。核对范围是规则、引用、顺序和已确认的产品行为；设备和网络表现另列在文末。
 
 ## 重构要交付什么
 
@@ -32,7 +32,7 @@
 - **已被取代的做法。** 参考文件中的节点骨架及 DMIT/JMS 组由用户实际资源替代，ECS 的字符串占位改为成对的 `@with-ecs`，资源 tag 从各类内部唯一收紧到配置内全局唯一。第一阶段的单一 `@user-rules` 也已由独立的 DNS、Route 插入标记取代。最终可用标记以第二阶段记录为准。
 - **未采纳的建议。** 交接包曾提出默认追加 `gfw`、`stream`，为本地 API 增加 secret，以及更名示例 Hysteria2 节点。访谈未将这些建议纳入通用模板要求。场景四使用 `stream` 举例，前提是用户主动从目录选用。ChatGPT Voice 的可达性仍待实测，模板安全规则继续保留其优先级。
 
-## 与仓库决定及现有实现的关系
+## 与重构前实现的关系
 
 | 仓库依据 | 收束后的决定 |
 | --- | --- |
@@ -40,10 +40,10 @@
 | [ADR 0002](../adr/0002-admin-managed-configurations.md) | 普通用户有独立账号和资源，管理员能代管。保留应用层负责鉴权的边界，内部手动下载与设备令牌下载分别授权。 |
 | [ADR 0003](../adr/0003-profile-bound-recipes.md)、[ADR 0004](../adr/0004-recipe-controls-preset-order.md) | 用户可在 Settings 切换目标平台。旧 Recipe 分开维护 DNS 和 Route 步骤，新设计从同一业务顺序生成两套规则，并遵守模板各自开放的插入位置。 |
 | [ADR 0005](../adr/0005-structurally-valid-drafts.md)、[发布代码](../../packages/config-compiler/src/publication.ts)、[发布测试](../../packages/config-compiler/test/publication.test.ts) | 保留草稿与交付的区别。旧发布路径对两种 ECS 结果调用 native check，设备交付依赖已编译快照。新设计按生效业务设置和本次实际输入生成，用业务和目标 Schema 校验决定能否导出。 |
-| [当前编译入口](../../packages/config-compiler/src/compiler.ts)、[ECS 实现](../../packages/config-compiler/src/ecs.ts)、[DNS 测试](../../packages/config-compiler/test/dns-recipe.test.ts) | 当前入口固定 1.14.4。旧 ECS 分支在无网段时仍保留查询并设置 `remove_client_subnet`。新设计由模板选版本线、调用方提供实际 Schema，并按本次可信 `/24` 决定是否保留整对规则。 |
+| [旧编译入口](../../packages/config-compiler/src/compiler.ts)、[ECS 实现](../../packages/config-compiler/src/ecs.ts)、[DNS 测试](../../packages/config-compiler/test/dns-recipe.test.ts) | 旧入口固定 1.14.4。旧 ECS 分支在无网段时仍保留查询并设置 `remove_client_subnet`。新设计由模板选版本线、调用方提供实际 Schema，并按本次可信 `/24` 决定是否保留整对规则。 |
 | [ADR 0006](../adr/0006-follow-active-rule-subscriptions.md) | 沿用规则文件的稳定地址和配置侧用途校验。用户业务出口、DNS 服务器、规则集下载方式均由配置侧管理。 |
 
-以上冲突已在访谈中作出取舍。现行 ADR 和模块公开契约仍记录原实现；本次产出是重构设计记录。
+上述场景中属于 Compiler 的行为已随 [Spec #186](https://github.com/wangyingang/sing-box-config-manager/issues/186) 完成验收。公开包的读取、展开、有限推演与导出见[回归记录](../verification/pr-261/README.md)。稳定订阅地址、令牌鉴权及版本切换仍是[配置管理系统的需求](config-management-redesign-web-needs.md)。
 
 ## 仍需运行证据的事项
 
@@ -51,4 +51,4 @@
 - **客户端、TUN 与 ECH。** 在目标平台观察 DNS 接管、IPv6 业务拒绝与代理节点自身的 IPv6 拨号；对 ECH 个案核对同一连接的域名、嗅探结果和实际出口。ChatGPT Voice 与前置安全规则的互动仍待观测，未决定增加例外。
 - **规则加载与设备交付。** 首次启动时的远程 SRS 下载与加载、Dashboard 和选择器在实际客户端的行为，以及设备收到订阅刷新错误后的表现，均有赖于客户端和网络。服务端的已定行为是返回明确的 HTTP 错误并保留地址。
 
-本轮核对了最终参考文件中的声明、引用、规则相对顺序和 ECS 分支，并对照现有源码与测试。实际客户端和网络验证尚未执行。这些验证不构成 Compiler 的运行时依赖。Web App 的其余 Settings、页面与存储设计留到 Web App 阶段。
+本次访谈核对了最终参考文件中的声明、引用、规则相对顺序和 ECS 分支，并对照了当时的源码与测试。此次核对范围不含实际客户端或网络验证。这些验证不构成 Compiler 的运行时依赖。Web App 的其余 Settings、页面与存储设计留到 Web App 阶段。

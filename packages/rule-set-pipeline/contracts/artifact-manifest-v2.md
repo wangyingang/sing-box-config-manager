@@ -1,8 +1,8 @@
-# 固定产物 Manifest v2
+# 旧 Recipe 接口的固定产物 Manifest v2
 
-可信宿主在 `dependencies.manifests` 中提供 Artifact Manifest v2，Config Compiler 用它解析 Recipe／Template v1 的固定产物绑定。清单固定一个规则集修订，并将用途映射到具体的文件 ID。[Compiler 固定产物绑定](../../config-compiler/README.md#固定规则产物) · [Manifest v2 Schema](artifact-manifest.schema.json) · [合成示例](artifact-manifest.example.json)
+使用旧 Recipe 接口时，可信宿主在 `dependencies.manifests` 中提供 Artifact Manifest v2，旧编译入口用它解析 Recipe／Template v1 的固定产物绑定。清单固定一个规则集修订，并将用途映射到具体的文件 ID。[Compiler 固定产物绑定](../../config-compiler/docs/legacy-recipe.md#固定规则产物) · [Manifest v2 Schema](artifact-manifest.schema.json) · [合成示例](artifact-manifest.example.json)
 
-正式 Pipeline 的候选清单使用 v3。两版 Schema 共用单个文件的字段定义，v2 另外保存 `projections`。生产交付和 Recipe 的稳定订阅分别见 [Pipeline 交付契约](README.md) 与 [Rule Subscription v2](../../config-compiler/contracts/rule-subscription-v2.md)。[#125 版本变更](https://github.com/wangyingang/sing-box-config-manager/issues/125)
+正式 Pipeline 的候选清单使用 v3。两版 Schema 共用单个文件的字段定义，v2 另外保存 `projections`。生产交付和旧 Recipe 的稳定订阅分别见 [Pipeline 交付契约](README.md) 与 [Rule Subscription v2](../../config-compiler/contracts/rule-subscription-v2.md)。[#125 版本变更](https://github.com/wangyingang/sing-box-config-manager/issues/125)
 
 Manifest 的 `id` 标识系统规则集，`revision` 固定整个清单的不可变修订。
 `schemaVersion: 2`、`targetVersion: "1.14.4"` 和 `sourceFormatVersion: 4`

@@ -14,9 +14,9 @@ status: accepted
 
 ## 保留的跨模块边界
 
-2026-11-23 更新：正式配置 v4 启用后，Pipeline 核对当前候选、规则文件与两种格式的稳定地址。Recipe 使用规则的用途由可信宿主声明，Compiler 负责校验。下文保留早期操作模型的决策记录。
+Pipeline 为每个规则集交付 JSON 和 SRS，并核对当前候选、规则字节与两种格式的稳定地址。管理员执行 `pin` 后，订阅同一地址的设备在下次成功更新时使用该版本。公共目录和匹配用途由配置管理系统提供，Compiler 在内存中检查实际引用。[稳定规则集订阅的跨模块分工](../../../../docs/adr/0006-follow-active-rule-subscriptions.md)
 
-本决策替代 [ADR 0006](../../../../docs/adr/0006-follow-active-rule-subscriptions.md) 及 Spec [#47](https://github.com/wangyingang/sing-box-config-manager/issues/47)/[#66](https://github.com/wangyingang/sing-box-config-manager/issues/66) 中旧公开操作和双暂停安排。稳定 Rule Subscription、Recipe 跟随当前交付、订阅兼容检查、Compiler 纯内存边界和 sing-box 原生更新机制继续有效。管理者 pin 影响该集所有订阅使用者，Recipe 不增加固定版本选项。
+本决策在 2026-11-16 取代了 [ADR 0006](../../../../docs/adr/0006-follow-active-rule-subscriptions.md) 和 Spec [#47](https://github.com/wangyingang/sing-box-config-manager/issues/47)、[#66](https://github.com/wangyingang/sing-box-config-manager/issues/66) 的旧操作与双暂停安排，沿用稳定地址和客户端原生更新。2026-11-23 采用正式配置 v4 时，旧 Recipe 接口由可信宿主提供用途、Compiler 校验订阅，单份 Recipe 没有固定公共规则集版本的选项。
 
 ## 成本与交付边界
 

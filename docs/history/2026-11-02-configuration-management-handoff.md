@@ -2,11 +2,13 @@
 >
 > 原文中的“D06 尚未最终决定”、后续计划、路径及给智能体的工作约束反映交接当时的状态，不能作为当前行动指令。D06 已确定采用 TypeScript Composer 并完成最小实现，仓库已重构为三模块 monorepo；当前决策与实施范围以随后发布的 ADR 和正式 spec 为准。
 
-当前参考：
+后续决策与交付记录
 
 - [领域决策 ADR](../adr/)
-- [D06 配置组合设计](../../packages/config-compiler/docs/architecture/config-composition-design.md)
-- [M2 正式 Spec #1](https://github.com/wangyingang/sing-box-config-manager/issues/1)
+- [现行 Config Compiler 的公开接口与验收范围（Spec #186）](https://github.com/wangyingang/sing-box-config-manager/issues/186)
+- [配置管理与 Web App 初始需求](../architecture/config-management-redesign-web-needs.md)
+- [早期 D06 配置组合设计](../../packages/config-compiler/docs/architecture/config-composition-design.md)
+- [早期 M2 契约（Spec #1）](https://github.com/wangyingang/sing-box-config-manager/issues/1)
 
 原文 SHA-256：`dd6c27cd16b104a93125558171d1fb3a794940c767ac7591fe934ef0c46c70d7`。
 

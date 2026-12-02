@@ -1,6 +1,8 @@
 # Rule Subscription v2
 
-可信宿主通过 `dependencies.subscriptions` 向 Config Compiler 提供规则订阅。Recipe／Template v2 用 `subscriptionRef` 选择系统规则集和用途。Compiler 校验绑定，为 sing-box 生成带稳定 SRS 地址的远程规则集，并把选中的订阅契约保存在配置发布快照中。[编译与发布接口](../README.md#稳定规则订阅recipetemplate-v2)
+本契约供旧版 Recipe 调用方维护稳定规则订阅。JSONC 接口通过 `expandTemplate()` 的 `publicRuleSets` 接受公共目录条目。[JSONC 调用方式](../docs/business-rules.md#选择公共规则集)
+
+可信宿主通过 `dependencies.subscriptions` 向 Config Compiler 提供规则订阅。Recipe／Template v2 用 `subscriptionRef` 选择系统规则集和用途。Compiler 校验绑定，为 sing-box 生成带稳定 SRS 地址的远程规则集，并把选中的订阅契约保存在配置发布快照中。[旧版编译与发布接口](../docs/legacy-recipe.md#稳定规则订阅recipetemplate-v2)
 
 ## 宿主提供的数据
 

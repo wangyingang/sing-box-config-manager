@@ -1,6 +1,8 @@
 # D06 配置组合设计
 
-状态：已接受并实现最小验证版本，2026-11-02。目标版本固定为 sing-box 1.14.4。完整领域 Schema、存储、账号、在线校验服务部署、规则 Pipeline 和 Web UI 不在本次实现中。
+本文记录 2026-11-02 的 D06 设计和当时实现的最小验证版本。当前 JSONC 模板的读取、预览和导出见 [Compiler README](../../README.md)。
+
+D06 的目标版本固定为 sing-box 1.14.4。完整领域 Schema、存储、账号、在线校验服务部署、规则 Pipeline 和 Web UI 不在本次实现中。
 
 monorepo 迁移说明：本文中的 `src/`、`test/`、`schemas/` 等路径以 `packages/config-compiler/` 为基准；公开包名为 `@sing-box-config-manager/config-compiler`。组合契约与行为没有因目录迁移而变化。
 

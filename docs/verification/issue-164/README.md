@@ -20,6 +20,6 @@
 
 ## 运行边界
 
-从空状态执行完整探针的入口见 [Pipeline 自动化验证](../../../packages/rule-set-pipeline/README.md#自动化验证)。隔离稳定地址仅用于本次验收，分支清理后以归档的回读结果为准。
+从空状态执行完整探针的入口见 [Pipeline 自动化验证](../../../packages/rule-set-pipeline/docs/validation.md)。隔离稳定地址仅用于本次验收，分支清理后以归档的回读结果为准。
 
-生产切换另行授权。切换时从空受管状态重新登记候选和稳定订阅，旧候选、版本、pin 和在途记录随原状态退役。两集旧 IP URL 的引用需要更新为 `ips.json` 或 `ips.srs`。14 个域名集在各自重新交付后恢复原稳定地址。 [空产物状态与 IP 改名](../../../packages/rule-set-pipeline/README.md#两个-ip-集的订阅文件改名)
+生产切换另行授权。切换时从空受管状态重新登记候选和稳定订阅，旧候选、版本、pin 和在途记录随原状态退役。两集旧 IP URL 的引用需要更新为 `ips.json` 或 `ips.srs`。14 个域名集在各自重新交付后恢复原稳定地址。 [空产物状态与 IP 改名](../../../packages/rule-set-pipeline/docs/verification/v4-cutover.md#两个-ip-集的订阅文件改名)

@@ -1,21 +1,20 @@
-# Configuration Manager Web App
+# 配置管理 Web App
 
-包名：`@sing-box-config-manager/web-app`。当前只有工作区骨架和对 Config Compiler 的 `workspace:*` 依赖，没有前端框架、页面、HTTP API、数据库或部署配置。
+`apps/web` 为计划中的多人配置管理应用预留工作区。目前只有包声明和对 Config Compiler 的工作区依赖，尚无可启动的页面、登录服务、数据库或设备订阅端点。
 
-## 当前状态与已确认职责
+## 应用将负责什么
 
-已经确认的管理模式是：管理者统一维护自己、家人和朋友的配置；配置使用者主要获取文件或订阅，不各自登录编辑。不同配置使用者的 Recipe 可以共享固定节点修订，但共享节点不意味着可以访问彼此的配置。Recipe 是管理者保存的配置选择，记录模板、节点和策略；详见 [Compiler 的配置生成流程](../../packages/config-compiler/README.md#从配置选择到完整配置)。管理模式依据见 [ADR 0002](../../docs/adr/0002-admin-managed-configurations.md)。
+普通用户登录后可管理自己的机场订阅、节点和多份客户端配置。刷新一次机场订阅，同一用户的配置可共享更新后的连接参数；节点在每份配置里的 tag 和分组由该配置维护。管理员发布公共模板和平台预设，也可以代管用户配置。
 
-未来应用负责用户和设备配置、节点及策略编辑、预览、生成、下载、订阅和版本管理。它需要完成管理授权、保存草稿和修订、加载可信依赖、组织发布以及隔离不同配置交付目标。配置生成调用 Compiler，不能在页面中另行实现 JSON 组合逻辑。
+生成时，应用将 JSONC 模板、已经解析的节点和用户选择交给 Compiler，读取预览或导出结果。草稿保存、更新生效设置，以及通过稳定地址向设备提供完整配置，均由应用负责。[配置管理需求](../../docs/architecture/config-management-redesign-web-needs.md) · [Compiler 接入示例](../../packages/config-compiler/README.md)
 
-Compiler 提供的编辑判定和发布函数不等于这些服务已经实现。例如，节点修订能否删除需要宿主查询真实引用并保证事务一致；`renderSubscription` 只生成配置内容，不验证 HTTP 订阅令牌。
+## 验证工作区依赖
 
-## 包调用与工作区验证
+安装依赖后，在仓库根目录执行：
 
-```ts
-import { compileRecipe, renderSubscription } from '@sing-box-config-manager/config-compiler';
+```sh
+pnpm build
+pnpm smoke:workspace
 ```
 
-Compiler 核心入口可以用于浏览器环境；`/publisher` 需要 Node 文件系统和子进程，不能直接放入浏览器或普通 Cloudflare Worker。在线原生检查执行器如何部署仍需后续设计，当前边界见 [Compiler 的发布说明](../../packages/config-compiler/README.md#配置发布及失败后的状态)。
-
-从仓库根执行 `pnpm build` 后，`pnpm smoke:workspace` 会在本工作区创建临时消费者，验证 Compiler 包解析、类型声明和浏览器打包，结束后清理。该检查不代表已有 Web 页面、开发服务器或应用测试。当前没有 Web 构建、开发服务器或测试命令。
+检查会在 Web App 工作区创建临时调用示例，验证 Compiler 的包导入、TypeScript 类型和浏览器打包。当前没有 Web App 开发服务器命令。

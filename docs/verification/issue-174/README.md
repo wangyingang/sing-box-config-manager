@@ -16,6 +16,6 @@
 | `formal-v4-cleanup.json` | `295c9d5` | 补齐传输后，从固定预检提交执行只读清理。服务返回 `success/unchanged`。补验脚本原先误将阶段期望为 `preview`，已按契约复核记录、候选集合和 head。 |
 | `check-native-a52f84e/` | 干净的 `a52f84e` | `check-native`，470 项常规测试和 347 项原生集成测试通过，零失败，零跳过。 |
 
-[Linux 完整原生回归](https://github.com/wangyingang/sing-box-config-manager/actions/runs/45175433283) 在 `cbace21` 通过。后续提交调整隔离探针、历史夹具和文档。探针用法见 [Pipeline 自动化验证](../../../packages/rule-set-pipeline/README.md#自动化验证)。
+[Linux 完整原生回归](https://github.com/wangyingang/sing-box-config-manager/actions/runs/45175433283) 在 `cbace21` 通过。后续提交调整隔离探针、历史夹具和文档。探针用法见 [Pipeline 自动化验证](../../../packages/rule-set-pipeline/docs/validation.md)。
 
 [证据包](evidence.tar.gz) 的 SHA-256 为 `cd827876d8504d3caf0ae73f3fcbc75549e3b0ae49d8cda0ab79b18e4f87c83c`。

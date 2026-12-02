@@ -2,9 +2,7 @@
 
 一份模板是一份带注释的 sing-box 客户端配置（JSONC）。先用原生字段写出公共资源、默认行为和固定规则的顺序，再用 `// @…` 标出需要用户参与的位置。模板能确定的引用直接写 tag；需要用户作决定的引用才加标记。
 
-本文的示例使用 1.14 版本线。自 #199 合入起，可以把模板原文传给 `inspectTemplate`，在提供节点之前查看开放项、必选出口和标记诊断。[模板读取接口](../README.md) · [#187 验收记录](../../../docs/verification/pr-199/README.md)
-
-下文的业务展开、预览、有限推演和导出描述已确认的重构设计。五个平台取值的校验、按平台过滤规则和诊断预设不兼容各有实施工单。[重构 Spec #186](https://github.com/wangyingang/sing-box-config-manager/issues/186) · [公开平台值 #188](https://github.com/wangyingang/sing-box-config-manager/issues/188) · [平台过滤 #191](https://github.com/wangyingang/sing-box-config-manager/issues/191)
+下面用 1.14 版本线的模板演示。先用 `inspectTemplate()` 看哪些位置开放给用户，再用一份具体配置检查规则顺序和真实出口。两个接口都可以在本地离线调用。[读取、展开和导出示例](jsonc-api.md)
 
 ## 从通用参考配置中保留什么
 
@@ -97,8 +95,6 @@
 | `// @user-values domain` 或 `// @user-values ip` | `route.rule_set` 中某个内联集合的 `rules` 数组内，紧挨待替换的占位规则 | 每个开放集合最多一处。集合 tag 关联用户输入，参数决定接受域名还是 IP。 |
 | `// @with-ecs` | `dns.rules` 内，分别写在 ECS 二次 `evaluate` 和返回该响应的 `respond` 前 | 两条规则随本次 ECS 条件同时保留或移除。只向二次查询写入可信网段。 |
 
-旧讨论中的 `@user-rules` 已拆为 DNS、Route 两个标记，`@user-members` 的正式名称是 `@user-outbound-append-members`。[标记位置与版本线](../../../docs/architecture/config-compiler-redesign-stage-2.md)
-
 ### 平台参数取值
 
 `@template-platforms` 和 `@platforms` 共用下表的五个参数值。Windows、iOS 和 Android 各有一种目标客户端，直接写小写平台名。macOS 需按安装的发行版选值。
@@ -115,7 +111,7 @@
 
 **只限定一条规则。** 在通用模板里，将 `// @platforms android` 写在含 `package_name` 的 Route 规则对象上方。目标为 Android 时保留整条规则；目标为 Windows 时过滤这一条，其余通用规则照常生效。
 
-**声明多个平台。** 例如文件头写 `// @template-platforms windows, macos-standalone`，单条规则前写 `// @platforms windows macos-standalone`。两个标记都接受逗号或空白分隔，读取后列出这两个平台。#187 已验证列表的解析方式；将每个名称与上表五个值逐一核对、定位拼写错误属于 #188 的验收范围。[模板读取测试](../test/template-inspection.test.ts) · [平台值校验](https://github.com/wangyingang/sing-box-config-manager/issues/188)
+**声明多个平台。** 例如文件头写 `// @template-platforms windows, macos-standalone`，单条规则前写 `// @platforms windows macos-standalone`。两个标记都接受逗号或空白分隔，读取后列出这两个平台。平台名拼写错误时，诊断指出具体标记及其所在行。
 
 ## 如何选对开放方式
 
@@ -165,11 +161,11 @@
 
 ## 从作者自查到用户导出
 
-| 时机 | 可以从结果中核对什么 |
+| 时机 | 在 Compiler 中核对什么 |
 | --- | --- |
-| 保存和发布模板 | 草稿可保留错误。先独立读取模板，确认标记位置、必选出口及所有引用，再检查各适用平台实际保留的规则。重复字段会指出同一对象中的两处行号。已知字段不兼容、固定规则缺少声明等错误须修正；Schema 接受但平台适用性未知的字段由作者核实。 |
-| 选择版本 | 一份模板固定一条版本线。作者上传的完整版本 Schema 供本人试用。公开发布时需主动选择跟随公共目录中该线的正式补丁。跨版本线时复制出新模板，让用户自行切换。 |
-| 预览和检查一份配置 | 按最终顺序查看每条规则的条件、动作和来源。局部错误留在原位置。按需检查时，DNS、Route 各自作有限推演。例如，模板 AI 规则已完整覆盖用户的“语音走 JMS”时，报告是哪条规则覆盖了业务、哪个出口无法由此选中；仅调整用户业务之间的次序不能越过前面的模板规则。 |
-| 导出或更新正式模板 | 业务校验和目标 Schema 校验通过即可导出无注释 JSON，推演可选。缺少生效的必选出口、DNS 请求误用 IP 集、可证明的 DNS 循环等错误须先修正；规则受覆盖允许导出。配置管理系统还会检查覆盖发布的影响。如果会使原本正常的生效订阅无法生成，作者需修正草稿或另发独立模板。 |
+| 只写好了模板 | 用 `inspectTemplate()` 查看标记、必选出口及引用位置，并检查各适用平台保留的规则。若同一对象有重复字段，诊断会指出两处位置。对于尚未确认的平台字段，由作者核实提示。 |
+| 已有用户选择 | 用 `expandTemplate()` 查看 DNS、Route 规则的条件、动作和来源。错误业务仍可在预览中定位。例如用户尚未为 `model-egress` 选择出口，诊断会指向模板中的引用。 |
+| 想确定规则先后会产生什么影响 | 调用 `analyzeDns()` 或 `analyzeRoute()`。如果某条固定规则完全覆盖后面的业务，报告会指出覆盖来源和无法选中的服务器或出口。远程集合只有声明时，实际命中情况仍取决于集合内容。 |
+| 要生成文件 | `exportConfig()` 在业务和目标 Schema 校验通过后返回无注释的 JSON 和完整版本号，无需先推演。缺少生效的必选出口、DNS 请求误用 IP 集、可证明的 DNS 依赖循环都要修正后才能导出。覆盖提示允许导出。 |
 
-推演只使用已有输入。对于只有声明的远程集合，可以分别解释命中和未命中的去向；设备上的真实命中、DNS 应答和代理组实际选择仍取决于运行时。Compiler 无需下载 SRS、查询 DNS 或调用原生 `sing-box check`。可用同一组输入对照[七个已确认场景](../../../docs/architecture/config-compiler-redesign-stage-3.md)；有关草稿、正式发布及订阅影响的操作边界见[配置管理说明](../../../docs/architecture/config-management-redesign-web-needs.md)。
+模板草稿、发布权限、公共 Schema 目录、订阅更新和发布影响检查属于配置管理系统的设计范围。Web App 当前是工作区占位包。[Web App 现状](../../../apps/web/README.md) · [配置管理需求](../../../docs/architecture/config-management-redesign-web-needs.md) · [七个设计场景](../../../docs/architecture/config-compiler-redesign-stage-3.md)

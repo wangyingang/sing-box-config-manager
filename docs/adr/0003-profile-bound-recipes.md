@@ -2,11 +2,13 @@
 status: partially superseded by 2026-12-01 Config Compiler redesign
 ---
 
-# 每份 Recipe 固定一种 Client Profile
+# 每次生成面向一个目标平台
 
-## 2026-12-01 重构决定（已确认，待实现）
+## 重构决定（2026-12-01）
 
 保留每份配置在一次生成时面向一个目标平台。用户可在 Settings 中直接切换平台，需要保留原配置时才复制。模板可按平台保留或过滤整条规则；用户明确选用的预设遇到不兼容平台时，在原位置提示，由用户修正或停用。保存草稿不改变已生效订阅。
+
+[Spec #186](https://github.com/wangyingang/sing-box-config-manager/issues/186) 已交付按目标平台过滤模板规则、诊断平台预设的能力。保存平台选择和更新生效订阅属于[配置管理需求](../architecture/config-management-redesign-web-needs.md)。
 
 ## 原决定与理由（2026-11-02）
 
