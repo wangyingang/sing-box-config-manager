@@ -69,10 +69,8 @@ type ProvenCoverage = true | ReadonlyMap<string, CoverageMatcher>;
 // An unrecognized OR arm leaves the known keys sufficient but not exhaustive.
 type CoverageProof = { coverage: ProvenCoverage; exhaustiveCoverage: boolean };
 type CoverageBlocker = { index: number; provesCoverage: boolean };
-type UncertainStop = { index: number } & (
-  | { predicate: TemplateDnsPredicate }
-  | { exactDomains: readonly string[] }
-);
+type UncertainStop = { index: number; predicate: TemplateDnsPredicate };
+type CoveragePart = { blocker?: CoverageBlocker; matcher?: CoverageMatcher };
 type MatchScope = boolean | 'unknown';
 type Responses = ReadonlyMap<string | null, TemplateDnsQuery>;
 // Each alternative is a conjunction of factors. The predicate matches if any alternative matches.
@@ -294,18 +292,63 @@ function domainScope(field: string, value: string, matcher: CoverageMatcher | un
   return within(businessName, ruleName) || within(ruleName, businessName) ? 'unknown' : false;
 }
 
-function matchesDomainSuffix(domain: string, suffix: string): boolean {
-  // A leading dot requires a subdomain. An ordinary suffix also includes its apex.
-  return suffix.startsWith('.') ? domain.endsWith(suffix) : domain === suffix || domain.endsWith('.' + suffix);
-}
+// A domain and its strict descendants can have different first terminal rules.
+// A plain suffix claims both. A leading-dot suffix claims only the descendants.
+class DomainStops {
+  private readonly names = new Map<string, { apex?: CoverageBlocker; descendants?: CoverageBlocker }>();
+  private readonly subdomains = new Map<string, string[]>();
 
-function coveredByDomainSuffix(domain: string, blocked: ReadonlyMap<string, CoverageBlocker>): boolean {
-  if (blocked.get(canonical({ domain_suffix: domain }))?.provesCoverage) return true;
-  for (let dot = domain.indexOf('.'); dot !== -1; dot = domain.indexOf('.', dot + 1)) {
-    if (blocked.get(canonical({ domain_suffix: domain.slice(dot) }))?.provesCoverage
-      || blocked.get(canonical({ domain_suffix: domain.slice(dot + 1) }))?.provesCoverage) return true;
+  record({ field, value }: CoverageMatcher, blocker: CoverageBlocker): void {
+    if (field !== 'domain' && field !== 'domain_suffix') return;
+    const strict = field === 'domain_suffix' && value.startsWith('.');
+    const name = strict ? value.slice(1) : value;
+    let entry = this.names.get(name);
+    if (!entry) {
+      entry = {};
+      this.names.set(name, entry);
+      for (let dot = name.indexOf('.'); dot !== -1; dot = name.indexOf('.', dot + 1)) {
+        const suffix = name.slice(dot + 1);
+        const descendants = this.subdomains.get(suffix);
+        if (descendants) descendants.push(name);
+        else this.subdomains.set(suffix, [name]);
+      }
+    }
+    if (!strict) entry.apex ??= blocker;
+    if (field === 'domain_suffix') entry.descendants ??= blocker;
   }
-  return false;
+
+  private first(name: string, descendants: boolean): CoverageBlocker | undefined {
+    const local = this.names.get(name);
+    let first = descendants ? local?.descendants : local?.apex;
+    for (let dot = name.indexOf('.'); dot !== -1; dot = name.indexOf('.', dot + 1)) {
+      const ancestor = this.names.get(name.slice(dot + 1))?.descendants;
+      if (ancestor && (!first || ancestor.index < first.index)) first = ancestor;
+    }
+    return first;
+  }
+
+  *parts(matcher: CoverageMatcher, fallback?: CoverageBlocker): Generator<CoveragePart> {
+    if (matcher.field !== 'domain_suffix') {
+      const first = matcher.field === 'domain' ? this.first(matcher.value, false) : undefined;
+      yield { matcher, blocker: first ?? fallback };
+      return;
+    }
+
+    const strict = matcher.value.startsWith('.');
+    const base = strict ? matcher.value.slice(1) : matcher.value;
+    const part = (name: string, descendants: boolean): CoveragePart => ({
+      matcher: descendants ? { field: 'domain_suffix', value: '.' + name } : { field: 'domain', value: name },
+      blocker: this.first(name, descendants) ?? fallback,
+    });
+    if (!strict) yield part(base, false);
+    yield part(base, true);
+    // Each known child boundary can change the first stop. Between boundaries
+    // all remaining descendants inherit the same decision from their ancestors.
+    for (const name of this.subdomains.get(base) ?? []) {
+      yield part(name, false);
+      yield part(name, true);
+    }
+  }
 }
 
 // An earlier stop can match none, all, or an undetermined part of the questions for this matcher.
@@ -337,15 +380,9 @@ function coverageAttribution(
   let complete = true;
   for (const stop of uncertainStops) {
     if (stop.index >= blocker.index) break;
-    if ('predicate' in stop) {
-      const scope = stopScope(stop.predicate, matcher);
-      if (scope === true) return { complete: false };
-      if (scope === 'unknown') complete = false;
-    } else if (matcher?.field === 'domain_suffix'
-      && stop.exactDomains.some(domain => matchesDomainSuffix(domain, matcher.value))) {
-      // Exact domains can intercept part of a suffix even when their coverage keys differ.
-      complete = false;
-    }
+    const scope = stopScope(stop.predicate, matcher);
+    if (scope === true) return { complete: false };
+    if (scope === 'unknown') complete = false;
   }
   return { index: blocker.index, complete };
 }
@@ -355,6 +392,7 @@ function describeCoverage(rules: readonly DnsRule[], servers: readonly Obj[]) {
   const unreachable = new Set<number>();
   const blocked = new Map<string, CoverageBlocker>();
   const uncertainStops: UncertainStop[] = [];
+  const domainStops = new DomainStops();
   const noResponses: Responses = new Map();
   let unconditionalBlocker: CoverageBlocker | undefined;
   // FakeIP routes may be skipped for internal resolution.
@@ -363,31 +401,40 @@ function describeCoverage(rules: readonly DnsRule[], servers: readonly Obj[]) {
   for (const [index, rule] of rules.entries()) {
     const { coverage: match, source, errors } = rule;
     const unconditional = match === true && !rule.missingPublicRuleSet;
-    const keys = match === true ? [] : [...match.keys()];
     const outcome = finishRule(index, rule, noResponses);
     const invalid = errors.length > 0;
     // Ordinary evaluate and route-options continue; unsupported options/actions stop the known path.
     const uncertain = outcome.kind === 'unsupported' && (rule.option !== undefined
       || (rule.action.action !== 'evaluate' && rule.action.action !== 'route-options'));
-    if (!invalid && source.kind === 'business') {
-      const matches = match === true ? [] : Array.from(match, ([key, matcher]): {
-        blocker: CoverageBlocker | undefined; matcher?: CoverageMatcher;
-      } => ({
-        blocker: blocked.get(key) ?? unconditionalBlocker, matcher,
-      }));
-      if (!rule.exhaustiveCoverage) matches.push({ blocker: unconditionalBlocker, matcher: undefined });
-      // Invalid or uncertain rules stop known paths without proving a covering rule.
-      if (matches.length && matches.every(({ blocker }) => blocker !== undefined)) unreachable.add(index);
-      const attributions = matches.map(({ blocker, matcher }) => coverageAttribution(blocker, matcher, uncertainStops));
-      const by = [...new Set(attributions.flatMap(({ index }) => index === undefined ? [] : [index]))].sort((a, b) => a - b);
-      if (by.length) {
-        const kind = attributions.every(({ complete }) => complete) ? 'full' : 'partial';
-        const server = outcome.kind === 'route' ? outcome.server : null;
-        const business = `业务 ${JSON.stringify(source.id)} 的 DNS 匹配条件`;
-        const message = kind === 'full'
-          ? `${business}已被前序规则完全覆盖${server ? `，无法由该业务选中 DNS 服务器 ${JSON.stringify(server)}` : ''}`
-          : `${business}只有部分可证明被前序规则覆盖，可在分支中查看其余查询的去向`;
-        coverage.push({ kind, business: source, by, server, message });
+    // Both the branch walker and the business report use the first stop for
+    // each part of this rule. Unknown stops cut paths but cannot claim coverage.
+    const business = !invalid && source.kind === 'business' ? source : undefined;
+    const domainRule = rule.exhaustiveCoverage && !rule.missingPublicRuleSet && match !== true
+      && [...match.values()].every(({ field }) => field === 'domain' || field === 'domain_suffix');
+    if (business || domainRule) {
+      const parts: CoveragePart[] = [];
+      if (match !== true) {
+        for (const [key, matcher] of match) {
+          for (const part of domainStops.parts(matcher, blocked.get(key) ?? unconditionalBlocker)) parts.push(part);
+        }
+      }
+      if (!rule.exhaustiveCoverage) parts.push({ blocker: unconditionalBlocker });
+      if (business) {
+        const attributions = parts.map(({ blocker, matcher }) => coverageAttribution(blocker, matcher, uncertainStops));
+        const by = [...new Set(attributions.flatMap(({ index }) => index === undefined ? [] : [index]))].sort((a, b) => a - b);
+        if (by.length) {
+          const kind = attributions.every(({ complete }) => complete) ? 'full' : 'partial';
+          const server = outcome.kind === 'route' ? outcome.server : null;
+          const subject = `业务 ${JSON.stringify(business.id)} 的 DNS 匹配条件`;
+          const message = kind === 'full'
+            ? `${subject}已被前序规则完全覆盖${server ? `，无法由该业务选中 DNS 服务器 ${JSON.stringify(server)}` : ''}`
+            : `${subject}只有部分可证明被前序规则覆盖，可在分支中查看其余查询的去向`;
+          coverage.push({ kind, business, by, server, message });
+        }
+      }
+      if (parts.length && parts.every(part => part.blocker)) {
+        unreachable.add(index);
+        continue;
       }
     }
     // Matching invalid or uncertain rules stop the known branch without providing a coverage source.
@@ -396,17 +443,17 @@ function describeCoverage(rules: readonly DnsRule[], servers: readonly Obj[]) {
       || (outcome.kind === 'route' && terminalServers.has(outcome.server));
     if (terminal && unconditionalBlocker === undefined) {
       const blocker: CoverageBlocker = { index, provesCoverage: !invalid && !uncertain };
-      if (!blocker.provesCoverage) {
-        if (rule.coverageStopPredicate) {
-          uncertainStops.push({ index, predicate: rule.coverageStopPredicate });
-        } else if (rule.exactDomains && match !== true) {
-          const exactDomains = [...match].flatMap(([key, { value }]) =>
-            blocked.has(key) || coveredByDomainSuffix(value, blocked) ? [] : [value]);
-          if (exactDomains.length) uncertainStops.push({ index, exactDomains });
-        }
+      if (!blocker.provesCoverage && rule.coverageStopPredicate) {
+        uncertainStops.push({ index, predicate: rule.coverageStopPredicate });
       }
       if (unconditional) unconditionalBlocker = blocker;
-      for (const key of keys) if (!blocked.has(key)) blocked.set(key, blocker);
+      if (match !== true) {
+        for (const [key, matcher] of match) {
+          if (blocked.has(key)) continue;
+          blocked.set(key, blocker);
+          domainStops.record(matcher, blocker);
+        }
+      }
     }
   }
   return { coverage, unreachable };
