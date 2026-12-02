@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { expandTemplate, type TemplateExpansionInput, type TemplateBusiness } from '../src/index.js';
+import { expandTemplate, type TemplateExpansionInput, type TemplateBusiness } from '@sing-box-config-manager/config-compiler';
 import schema from '../schemas/sing-box-1.14.4.json' with { type: 'json' };
 
 const voice = { id: 'voice', tag: 'chatgpt-voice', url: 'https://rules.example/chatgpt-voice.srs', usage: 'ip' } as const;

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { expandTemplate, type TemplateExpansionInput } from '../src/index.js';
-import { ecsInput, ecsTemplate } from './template-ecs-fixture.js';
+import { expandTemplate, type TemplateExpansionInput } from '@sing-box-config-manager/config-compiler';
+import { ecsInput, ecsTemplate } from './template-ecs-fixture.ts';
 
 const dnsCoverageTemplate = `// @sing-box-version 1.14
 {

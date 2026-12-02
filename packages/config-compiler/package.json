@@ -7,6 +7,7 @@
     "typecheck": "tsc --noEmit",
     "build": "pnpm run generate:validator && tsc -p tsconfig.build.json && node scripts/build.mjs",
     "test": "pnpm run generate:validator && tsx --test test/*.test.ts",
+    "test:public": "node --permission --allow-fs-read=* --test --experimental-test-isolation=none \"test/template-*.test.ts\" \"test/package/*.test.mjs\" \"test/offline/*.test.mjs\"",
     "test:integration": "pnpm run generate:validator && tsx --test test/integration/*.test.ts",
     "check": "pnpm run typecheck && pnpm test && pnpm run build"
   },

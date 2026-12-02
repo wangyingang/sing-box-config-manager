@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { expandTemplate, inspectTemplate, TARGET_PLATFORMS, type Obj, type TargetPlatform } from '../src/index.js';
+import { expandTemplate, inspectTemplate, TARGET_PLATFORMS, type Obj, type TargetPlatform } from '@sing-box-config-manager/config-compiler';
 import schema14 from '../schemas/sing-box-1.14.4.json' with { type: 'json' };
 
 function schemaWithLogLevel(level: string): Obj {

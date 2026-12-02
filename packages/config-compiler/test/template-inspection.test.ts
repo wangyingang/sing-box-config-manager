@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { inspectTemplate } from '../src/index.js';
+import { inspectTemplate } from '@sing-box-config-manager/config-compiler';
 
 test('reads any major.minor version line and optional platforms from JSONC alone', () => {
   for (const versionLine of ['1.14', '1.15', '2.3']) {

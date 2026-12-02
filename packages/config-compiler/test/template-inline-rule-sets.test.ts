@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import schema from '../schemas/sing-box-1.14.4.json' with { type: 'json' };
-import { expandTemplate, type Obj, type TemplateExpansionInput } from '../src/index.js';
+import { expandTemplate, type Obj, type TemplateExpansionInput } from '@sing-box-config-manager/config-compiler';
 
 const template = `// @sing-box-version 1.14
 {

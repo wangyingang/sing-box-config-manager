@@ -406,58 +406,99 @@ for (const [condition, business, expected] of [
   });
 }
 
-test('every full DNS coverage report handles every concrete business witness at a listed source', () => {
-  // The preceding cases validate the real Schema. This grid isolates the
-  // interpreter and computes expected decisions directly from each request.
+const witnessGrids = [
+  {
+    name: 'every full DNS coverage report handles every concrete business witness at a listed source',
+    exact: usVoice, other: euVoice, keyword: '.us.', regex: '^service[.]us[.]voice[.]example[.]com$',
+  },
+  {
+    name: 'full DNS coverage agrees with concrete requests for the suffix apex and its immediate children',
+    exact: 'us.voice.example.com', other: 'eu.voice.example.com', keyword: 'us.', regex: '^us[.]voice[.]example[.]com$',
+  },
+];
+
+function verifyWitnessGrid(t, { exact, other, keyword, regex }) {
+  // Full Schema cases above check export. This grid computes matches independently
+  // for concrete requests, including both possible answers for remote set membership.
+  const suffix = nestedBusiness.domain;
   const conditions = [
-    [{ domain: usVoice }, q => q.name === usVoice],
-    [{ domain_suffix: nestedBusiness.domain }, q => q.name === nestedBusiness.domain || q.name.endsWith('.' + nestedBusiness.domain)],
-    [{ domain_keyword: '.us.' }, q => q.name.includes('.us.')],
-    [{ domain_regex: '^service[.]us[.]voice[.]example[.]com$' }, q => q.name === usVoice],
+    [{ domain: exact }, q => q.name === exact],
+    [{ domain_suffix: suffix }, q => q.name === suffix || q.name.endsWith('.' + suffix)],
+    [{ domain_keyword: keyword }, q => q.name.includes(keyword)],
+    [{ domain_regex: regex }, q => q.name === exact],
     [{ rule_set: 'work-sites' }, q => q.member],
     [{ query_type: 'A' }, q => q.type === 'A'],
     [{ query_dnssec: true }, q => q.dnssec],
     [{ domain: 'outside.test' }, q => q.name === 'outside.test'],
   ];
   const questions = [];
-  for (const name of [usVoice, euVoice, nestedBusiness.domain]) {
-    for (const member of [false, true]) for (const type of ['A', 'AAAA']) for (const dnssec of [false, true]) {
-      questions.push({ name, member, type, dnssec });
+  for (const name of [exact, other, suffix]) {
+    for (const member of [false, true]) {
+      for (const type of ['A', 'AAAA']) {
+        for (const dnssec of [false, true]) questions.push({ name, member, type, dnssec });
+      }
     }
   }
 
-  function verify(prefix, matchers, rejectIndex, business) {
+  let configurations = 0;
+  let requests = 0;
+  let fullyCovered = 0;
+  function verify(prefix, matchers, business) {
     const expansion = expand(prefix, { ...business, id: 'voice', ruleSets: [], remote: true, targetSchema: true });
     const before = assertDirectExport(expansion, prefix);
     const report = expansion.analyzeDns();
     assert.equal(report.status, 'analyzed');
     const branches = [...report.branches()];
-    for (const q of questions) {
-      if (business.domainMatch === 'domain' && q.name !== business.domain) continue;
-      const hits = [matchers[0](q), matchers[1](q), true];
-      const first = hits.indexOf(true);
-      const kind = first === rejectIndex ? 'reject' : first === 2 ? 'route' : 'unsupported';
-      const observed = branches.filter(b => b.steps.every(s => s.kind !== 'match' || s.matched === hits[s.rule]));
-      const context = JSON.stringify({ prefix, business, query: q });
+    const [coverage] = report.coverage;
+    if (coverage) {
+      assert.equal(report.coverage.length, 1);
+      assert.equal(coverage.business.id, 'voice');
+      assert.equal(coverage.server, 'chosen');
+    }
+
+    const outcomes = [...prefix.map(rule => rule.action === 'reject' ? 'reject' : 'unsupported'), 'route'];
+    for (const query of questions) {
+      if (business.domainMatch === 'domain' && query.name !== business.domain) continue;
+      const matches = [...matchers.map(matcher => matcher(query)), true];
+      const first = matches.indexOf(true);
+      const context = JSON.stringify({ prefix, business, query, first, expected: outcomes[first], coverage });
+      const observed = branches.filter(({ steps }) => steps.every(step =>
+        step.kind !== 'match' || step.matched === matches[step.rule]));
       assert.ok(observed.length, context);
-      for (const b of observed) assert.deepEqual([b.outcome.kind, b.outcome.rule], [kind, first], context);
-      if (report.coverage[0]?.kind === 'full') {
-        assert.equal(kind, 'reject', context);
-        assert.ok(report.coverage[0].by.includes(first), context);
+      for (const { outcome } of observed) {
+        assert.equal(outcome.rule, first, context);
+        assert.equal(outcome.kind, outcomes[first], context);
+        if (coverage?.kind === 'full') {
+          assert.equal(outcome.kind, 'reject', context);
+          assert.ok(coverage.by.includes(outcome.rule), context);
+        }
       }
+      requests++;
     }
     assert.deepEqual(expansion.exportConfig(), before);
+    if (coverage?.kind === 'full') fullyCovered++;
+    configurations++;
   }
 
-  for (const [gate, gateMatches] of conditions) for (const [reject, rejectMatches] of conditions) {
-    const stop = { ...gate, action: 'evaluate', server: 'normal', speculative: true };
-    const deny = { ...reject, action: 'reject' };
-    for (const business of [nestedBusiness, { domainMatch: 'domain', domain: usVoice }]) {
-      verify([stop, deny], [gateMatches, rejectMatches], 1, business);
-      verify([deny, stop], [rejectMatches, gateMatches], 0, business);
+  for (const [gate, gateMatches] of conditions) {
+    for (const [reject, rejectMatches] of conditions) {
+      const stop = { ...gate, action: 'evaluate', server: 'normal', speculative: true };
+      const deny = { ...reject, action: 'reject' };
+      for (const business of [nestedBusiness, { domainMatch: 'domain', domain: exact }]) {
+        verify([stop, deny], [gateMatches, rejectMatches], business);
+        verify([deny, stop], [rejectMatches, gateMatches], business);
+      }
     }
   }
-});
+  assert.equal(configurations, 256);
+  assert.equal(requests, 4096);
+  assert.ok(fullyCovered > 0, 'the grid must exercise full coverage');
+  t.diagnostic(`${configurations} configurations, ${requests} requests, ${fullyCovered} fully covered`);
+}
+
+for (const grid of witnessGrids) {
+  test(grid.name, t => verifyWitnessGrid(t, grid));
+}
 
 for (const [label, children] of [
   ['identical domains', [{ domain: usVoice }, { domain: usVoice }]],

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { expandTemplate, inspectTemplate } from '../src/index.js';
+import { expandTemplate, inspectTemplate } from '@sing-box-config-manager/config-compiler';
 
 for (const field of ['process_name', 'PROCESS_NAME', 'proce\u017f\u017f_name']) {
   test(`rejects the native process field spelling ${field} on iOS while retaining the draft location`, () => {
