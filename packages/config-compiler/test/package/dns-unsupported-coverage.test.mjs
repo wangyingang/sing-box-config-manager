@@ -9,7 +9,7 @@ const rejections = [
   { domain: 'extra.example', action: 'reject' },
 ];
 
-function expand(rules) {
+function expand(rules, { id = 'work', ruleSets = ['work-sites'], domain = 'extra.example' } = {}) {
   const template = `// @sing-box-version 1.14
 {
   "dns": {
@@ -23,7 +23,7 @@ function expand(rules) {
       // @user-dns-rules
     ]
   },
-  "outbounds": [{ "type": "direct", "tag": "direct" }],
+  "outbounds": [{ "type": "direct", "tag": "egress" }],
   "route": {
     "rule_set": [{ "type": "inline", "tag": "work-sites", "rules": [{ "domain": "inside.example" }] }],
     "rules": [
@@ -31,13 +31,14 @@ function expand(rules) {
     ]
   }
 }`;
+  const domains = [{ match: 'domain', value: domain }];
   return expandTemplate({
     template, platform: 'macos-standalone', target: { version: '1.14.4', schema },
     businesses: [{
-      id: 'work',
-      dns: { ruleSets: ['work-sites'], domains: [{ match: 'domain', value: 'extra.example' }],
+      id,
+      dns: { ruleSets, domains,
         action: { type: 'route', server: 'chosen' } },
-      route: { domains: [{ match: 'domain', value: 'extra.example' }], action: { type: 'route', outbound: 'direct' } },
+      route: { domains, action: { type: 'route', outbound: 'egress' } },
     }],
   });
 }
@@ -86,6 +87,55 @@ for (const { name, prefix, kind, by, outcomes, option } of [
     }]);
     if (kind === 'partial') assert.doesNotMatch(report.coverage[0].message, /无法.*chosen/);
     else assert.match(report.coverage[0].message, /无法.*chosen/);
+    assert.deepEqual(expansion.exportConfig(), exported);
+  });
+}
+
+const evaluatedA = { domain: 'a.example', query_type: 'A', action: 'evaluate', server: 'normal', tag: 'first' };
+const speculativeA = { ...evaluatedA, speculative: true };
+const unsupported = { kind: 'unsupported', rule: 0, action: 'evaluate', option: 'speculative' };
+const reject = { kind: 'reject', rule: 1, method: 'default', skipsFrom: 2 };
+
+for (const { name, first, forA, forAaaa, kind, evaluated = false } of [
+  { name: 'speculative A query on the business domain', first: speculativeA,
+    forA: unsupported, forAaaa: reject, kind: 'partial' },
+  { name: 'ordinary A query on the business domain', first: evaluatedA,
+    forA: reject, forAaaa: reject, kind: 'full', evaluated: true },
+  { name: 'speculative query on the business domain without a query-type guard',
+    first: { domain: 'a.example', action: 'evaluate', server: 'normal', tag: 'first', speculative: true },
+    forA: unsupported, forAaaa: unsupported },
+  { name: 'speculative A query on a different domain', first: { ...speculativeA, domain: 'b.example' },
+    forA: reject, forAaaa: reject, kind: 'full' },
+]) {
+  test(name, () => {
+    const prefix = [first, { domain: 'a.example', action: 'reject' }];
+    const expansion = expand(prefix, { id: 'voice', ruleSets: [], domain: 'a.example' });
+    const exported = expansion.exportConfig();
+    assert.ok(exported.ok, JSON.stringify(exported.diagnostics));
+    assert.equal(exported.value.version, '1.14.4');
+    assert.deepEqual(JSON.parse(exported.value.json).dns.rules.slice(0, prefix.length), prefix);
+
+    const report = expansion.analyzeDns();
+    assert.equal(report.status, 'analyzed');
+    const branches = [...report.branches()];
+    for (const [queryType, expected] of [['A', forA], ['AAAA', forAaaa]]) {
+      const reachable = branches.filter(({ steps }) => steps.every(step => {
+        if (step.kind !== 'match') return true;
+        assert.equal(step.predicate.kind, 'native');
+        const { domain, query_type: guard } = step.predicate.conditions;
+        return step.matched === (domain === 'a.example' && (guard === undefined || guard === queryType));
+      }));
+      assert.ok(reachable.length, queryType);
+      for (const { outcome, steps } of reachable) {
+        assert.deepEqual(outcome, expected, queryType);
+        assert.deepEqual(steps.filter(step => step.kind === 'evaluate').map(step => step.query),
+          evaluated && queryType === 'A' ? [{ rule: 0, server: 'normal', tag: 'first' }] : [], queryType);
+      }
+    }
+    assert.deepEqual(report.coverage.map(({ kind, by, business: { id }, server }) => ({ kind, by, id, server })),
+      kind ? [{ kind, by: [1], id: 'voice', server: 'chosen' }] : []);
+    if (kind === 'partial') assert.doesNotMatch(report.coverage[0].message, /无法.*chosen/);
+    if (kind === 'full') assert.match(report.coverage[0].message, /无法.*chosen/);
     assert.deepEqual(expansion.exportConfig(), exported);
   });
 }
