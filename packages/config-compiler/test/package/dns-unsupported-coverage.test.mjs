@@ -179,6 +179,7 @@ function assertQueryCoverage(first, queries, kind, { domainMatch = 'domain', dom
   if (kind === 'partial') assert.doesNotMatch(report.coverage[0].message, /无法.*chosen/);
   if (kind === 'full') assert.match(report.coverage[0].message, /无法.*chosen/);
   assert.deepEqual(expansion.exportConfig(), exported);
+  return branches;
 }
 
 const ordinaryQuery = { domain: voiceDomain, action: 'evaluate', server: 'normal', tag: 'first' };
@@ -284,4 +285,51 @@ test('a speculative query on the apex leaves full coverage of a subdomain-only s
     { name: 'a.example.com', type: 'A', outcome: reject },
     { name: 'b.example.com', type: 'A', outcome: reject },
   ], 'full', { domainMatch: 'domain_suffix', domain: '.example.com' });
+});
+
+const nestedBusiness = { domainMatch: 'domain_suffix', domain: 'voice.example.com' };
+const usVoice = 'service.us.voice.example.com';
+const euVoice = 'service.eu.voice.example.com';
+
+for (const { name, suffix, speculative = true, us, eu, kind, allStop = false } of [
+  { name: 'a narrower suffix leaves a proven rejection outside the unknown subtree',
+    suffix: 'us.voice.example.com', us: unsupported, eu: reject, kind: 'partial' },
+  { name: 'a broader suffix stops the entire business before the rejection',
+    suffix: 'example.com', us: unsupported, eu: unsupported, allStop: true },
+  { name: 'ordinary evaluation on the narrower suffix reaches the rejection',
+    suffix: 'us.voice.example.com', speculative: false, us: reject, eu: reject, kind: 'full' },
+  { name: 'a disjoint suffix leaves the whole business covered by the rejection',
+    suffix: 'other.example.com', us: reject, eu: reject, kind: 'full' },
+  { name: 'an equal suffix leaves no reachable rejection for the business',
+    suffix: nestedBusiness.domain, us: unsupported, eu: unsupported, allStop: true },
+]) {
+  test(name, () => {
+    const first = { domain_suffix: suffix, action: 'evaluate', server: 'normal', tag: 'first',
+      ...(speculative && { speculative: true }) };
+    const branches = assertQueryCoverage(first, [
+      { name: usVoice, type: 'A', outcome: us, evaluated: !speculative },
+      { name: euVoice, type: 'A', outcome: eu },
+    ], kind, nestedBusiness);
+    if (allStop) assert.ok(branches.every(({ outcome }) => outcome.kind !== 'reject'));
+  });
+}
+
+test('only attributes the reachable part of a business when an earlier sibling rule already terminated', () => {
+  const expansion = expand([
+    { domain_suffix: 'eu.voice.example.com', action: 'reject' },
+    { domain_suffix: 'example.com', action: 'evaluate', server: 'normal', tag: 'first', speculative: true },
+    { domain_suffix: nestedBusiness.domain, action: 'reject' },
+  ], { id: 'voice', ruleSets: [], ...nestedBusiness });
+  const report = expansion.analyzeDns();
+  assert.equal(report.status, 'analyzed');
+  assert.deepEqual(report.coverage.map(({ kind, by }) => ({ kind, by })), [{ kind: 'partial', by: [0] }]);
+  assert.ok([...report.branches()].every(({ outcome }) => outcome.kind !== 'reject' || outcome.rule === 0));
+});
+
+test('a subdomain-only unknown stop leaves the suffix apex to the rejection', () => {
+  const first = { domain_suffix: '.voice.example.com', action: 'evaluate', server: 'normal', speculative: true };
+  assertQueryCoverage(first, [
+    { name: nestedBusiness.domain, type: 'A', outcome: reject },
+    { name: usVoice, type: 'A', outcome: unsupported },
+  ], 'partial', nestedBusiness);
 });
