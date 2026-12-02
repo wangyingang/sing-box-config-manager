@@ -10,7 +10,7 @@ const rejections = [
 ];
 
 function expand(rules, {
-  id = 'work', ruleSets = ['work-sites'], domain = 'extra.example', dnsMatch = 'domain',
+  id = 'work', ruleSets = ['work-sites'], domain = 'extra.example', domainMatch = 'domain',
 } = {}) {
   const template = `// @sing-box-version 1.14
 {
@@ -33,13 +33,12 @@ function expand(rules, {
     ]
   }
 }`;
-  const domains = [{ match: 'domain', value: domain }];
+  const domains = [{ match: domainMatch, value: domain }];
   return expandTemplate({
     template, platform: 'macos-standalone', target: { version: '1.14.4', schema },
     businesses: [{
       id,
-      dns: { ruleSets, domains: [{ match: dnsMatch, value: domain }],
-        action: { type: 'route', server: 'chosen' } },
+      dns: { ruleSets, domains, action: { type: 'route', server: 'chosen' } },
       route: { domains, action: { type: 'route', outbound: 'egress' } },
     }],
   });
@@ -105,14 +104,15 @@ const speculativeA = { ...evaluatedA, speculative: true };
 const unsupported = { kind: 'unsupported', rule: 0, action: 'evaluate', option: 'speculative' };
 const reject = { kind: 'reject', rule: 1, method: 'default', skipsFrom: 2 };
 
-function matchesVoiceQuery(predicate, queryType, dnssecRequested) {
+function matchesQuery(predicate, name, queryType, dnssecRequested) {
   if (predicate.kind === 'logical') {
     assert.equal(predicate.invert, false);
-    const matches = predicate.rules.map(child => matchesVoiceQuery(child, queryType, dnssecRequested));
+    const matches = predicate.rules.map(child => matchesQuery(child, name, queryType, dnssecRequested));
     return predicate.mode === 'and' ? matches.every(Boolean) : matches.some(Boolean);
   }
   const { domain, domain_suffix: suffix, query_type: guard, query_dnssec: dnssec, invert } = predicate.conditions;
-  const matched = (domain === undefined || domain === voiceDomain) && (suffix === undefined || voiceDomain.endsWith(suffix))
+  const matched = (domain === undefined || domain === name)
+    && (suffix === undefined || name === suffix || name.endsWith(suffix.startsWith('.') ? suffix : `.${suffix}`))
     && (guard === undefined || guard === queryType) && (dnssec === undefined || dnssec === dnssecRequested);
   return invert ? !matched : matched;
 }
@@ -149,24 +149,24 @@ for (const { name, first, forA, forAAAA, kind, evaluated = false } of [
       type: 'logical', mode: 'and', rules: [{ domain: 'a.example' }, { query_type: 'A' }] },
     forA: unsupported, forAAAA: reject, kind: 'partial' },
 ]) {
-  test(name, () => assertVoiceQueryCoverage(first, [
+  test(name, () => assertQueryCoverage(first, [
     { type: 'A', outcome: forA, evaluated },
     { type: 'AAAA', outcome: forAAAA },
   ], kind));
 }
 
-function assertVoiceQueryCoverage(first, queries, kind) {
-  const prefix = [first, { domain: voiceDomain, action: 'reject' }];
-  const expansion = expand(prefix, { id: 'voice', ruleSets: [], domain: voiceDomain });
+function assertQueryCoverage(first, queries, kind, { domainMatch = 'domain', domain = voiceDomain } = {}) {
+  const prefix = [first, { [domainMatch]: domain, action: 'reject' }];
+  const expansion = expand(prefix, { id: 'voice', ruleSets: [], domain, domainMatch });
   const exported = assertDirectExport(expansion, prefix);
 
   const report = expansion.analyzeDns();
   assert.equal(report.status, 'analyzed');
   const branches = [...report.branches()];
-  for (const { type, dnssec = true, outcome: expected, evaluated = false } of queries) {
-    const question = `${type} (DNSSEC requested: ${dnssec})`;
+  for (const { name = voiceDomain, type, dnssec = true, outcome: expected, evaluated = false } of queries) {
+    const question = `${name} ${type} (DNSSEC requested: ${dnssec})`;
     const reachable = branches.filter(({ steps }) => steps.every(step => step.kind !== 'match'
-      || step.matched === matchesVoiceQuery(step.predicate, type, dnssec)));
+      || step.matched === matchesQuery(step.predicate, name, type, dnssec)));
     assert.ok(reachable.length, question);
     for (const { outcome, steps } of reachable) {
       assert.deepEqual(outcome, expected, question);
@@ -195,7 +195,7 @@ for (const { name, first, withDnssec, withoutDnssec, kind, evaluated } of [
   { name: 'removing the DNSSEC guard leaves both A queries unknown',
     first: { ...ordinaryQuery, speculative: true }, withDnssec: unsupported, withoutDnssec: unsupported },
 ]) {
-  test(name, () => assertVoiceQueryCoverage(first, [
+  test(name, () => assertQueryCoverage(first, [
     { type: 'A', dnssec: true, outcome: withDnssec, evaluated },
     { type: 'A', dnssec: false, outcome: withoutDnssec },
   ], kind));
@@ -214,10 +214,74 @@ test('a rejection before the query-type guard already covers the business domain
 
 test('an exact query-type guard outside the business suffix does not trim its coverage', () => {
   const prefix = [{ ...speculativeA, domain: 'b.example.net' }, { domain_suffix: '.example.com', action: 'reject' }];
-  const expansion = expand(prefix, { id: 'voice', ruleSets: [], domain: '.example.com', dnsMatch: 'domain_suffix' });
+  const expansion = expand(prefix, { id: 'voice', ruleSets: [], domain: '.example.com', domainMatch: 'domain_suffix' });
   const exported = assertDirectExport(expansion, prefix);
   const report = expansion.analyzeDns();
   assert.equal(report.status, 'analyzed');
   assert.deepEqual(report.coverage.map(({ kind, by }) => ({ kind, by })), [{ kind: 'full', by: [1] }]);
   assert.deepEqual(expansion.exportConfig(), exported);
+});
+
+const businessSuffix = { domainMatch: 'domain_suffix', domain: 'example.com' };
+const exactEvaluation = { ...ordinaryQuery, domain: 'a.example.com' };
+const speculativeExact = { ...exactEvaluation, speculative: true };
+
+for (const { name, first, forExactName, forOtherName, kind, evaluated } of [
+  { name: 'a speculative query for one exact domain leaves the business suffix partially covered',
+    first: speculativeExact, forExactName: unsupported, forOtherName: reject, kind: 'partial' },
+  { name: 'ordinary evaluation for one exact domain allows full coverage of the business suffix',
+    first: exactEvaluation, forExactName: reject, forOtherName: reject, kind: 'full', evaluated: true },
+  { name: 'a speculative query outside the business suffix allows full coverage',
+    first: { ...speculativeExact, domain: 'a.example.org' }, forExactName: reject, forOtherName: reject, kind: 'full' },
+  { name: 'a speculative query for the entire business suffix leaves no proven coverage',
+    first: { domain_suffix: businessSuffix.domain, action: 'evaluate', server: 'normal', tag: 'first', speculative: true },
+    forExactName: unsupported, forOtherName: unsupported },
+]) {
+  test(name, () => assertQueryCoverage(first, [
+    { name: 'a.example.com', type: 'A', outcome: forExactName, evaluated },
+    { name: 'b.example.com', type: 'A', outcome: forOtherName },
+  ], kind, businessSuffix));
+}
+
+test('an earlier rejection of the exact domain keeps the speculative query from affecting suffix coverage', () => {
+  const prefix = [
+    { domain: 'a.example.com', action: 'reject' },
+    speculativeExact,
+    { domain_suffix: businessSuffix.domain, action: 'reject' },
+  ];
+  const expansion = expand(prefix, { id: 'voice', ruleSets: [], ...businessSuffix });
+  const report = expansion.analyzeDns();
+  assert.equal(report.status, 'analyzed');
+  const branches = [...report.branches()];
+  assert.deepEqual(branches.map(({ outcome }) => outcome.kind), ['reject', 'reject', 'default']);
+  assert.deepEqual(report.coverage.map(({ kind }) => kind), ['full']);
+});
+
+for (const { firstSuffix, exactDomain = 'a.example.com', outcome, kind } of [
+  { firstSuffix: 'a.example.com', outcome: 'reject', kind: 'full' },
+  { firstSuffix: '.example.com', outcome: 'reject', kind: 'full' },
+  { firstSuffix: 'sub.example.com', exactDomain: 'a.sub.example.com', outcome: 'reject', kind: 'full' },
+  { firstSuffix: '.a.example.com', outcome: 'unsupported', kind: 'partial' },
+]) {
+  test(`counts a speculative exact-domain stop only if the earlier suffix ${firstSuffix} misses`, () => {
+    const prefix = [
+      { domain_suffix: firstSuffix, action: 'reject' },
+      { ...speculativeExact, domain: exactDomain },
+      { domain_suffix: businessSuffix.domain, action: 'reject' },
+    ];
+    const expansion = expand(prefix, { id: 'voice', ruleSets: [], ...businessSuffix });
+    const report = expansion.analyzeDns();
+    assert.equal(report.status, 'analyzed');
+    const reachable = [...report.branches()].filter(({ steps }) => steps.every(step => step.kind !== 'match'
+      || step.matched === matchesQuery(step.predicate, exactDomain, 'A', false)));
+    assert.deepEqual(reachable.map(branch => branch.outcome.kind), [outcome]);
+    assert.deepEqual(report.coverage.map(coverage => coverage.kind), [kind]);
+  });
+}
+
+test('a speculative query on the apex leaves full coverage of a subdomain-only suffix', () => {
+  assertQueryCoverage({ ...speculativeExact, domain: 'example.com' }, [
+    { name: 'a.example.com', type: 'A', outcome: reject },
+    { name: 'b.example.com', type: 'A', outcome: reject },
+  ], 'full', { domainMatch: 'domain_suffix', domain: '.example.com' });
 });

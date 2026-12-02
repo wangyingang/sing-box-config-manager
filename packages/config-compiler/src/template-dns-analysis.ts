@@ -69,7 +69,10 @@ type ProvenCoverage = true | ReadonlyMap<string, CoverageMatcher>;
 // An unrecognized OR arm leaves the known keys sufficient but not exhaustive.
 type CoverageProof = { coverage: ProvenCoverage; exhaustiveCoverage: boolean };
 type CoverageBlocker = { index: number; provesCoverage: boolean };
-type UncertainStop = { index: number; predicate: TemplateDnsPredicate };
+type UncertainStop = { index: number } & (
+  | { predicate: TemplateDnsPredicate }
+  | { exactDomains: readonly string[] }
+);
 type MatchScope = boolean | 'unknown';
 type Responses = ReadonlyMap<string | null, TemplateDnsQuery>;
 // Each alternative is a conjunction of factors. The predicate matches if any alternative matches.
@@ -291,6 +294,20 @@ function domainScope(field: string, value: string, matcher: CoverageMatcher | un
   return within(businessName, ruleName) || within(ruleName, businessName) ? 'unknown' : false;
 }
 
+function matchesDomainSuffix(domain: string, suffix: string): boolean {
+  // A leading dot requires a subdomain. An ordinary suffix also includes its apex.
+  return suffix.startsWith('.') ? domain.endsWith(suffix) : domain === suffix || domain.endsWith('.' + suffix);
+}
+
+function coveredByDomainSuffix(domain: string, blocked: ReadonlyMap<string, CoverageBlocker>): boolean {
+  if (blocked.get(canonical({ domain_suffix: domain }))?.provesCoverage) return true;
+  for (let dot = domain.indexOf('.'); dot !== -1; dot = domain.indexOf('.', dot + 1)) {
+    if (blocked.get(canonical({ domain_suffix: domain.slice(dot) }))?.provesCoverage
+      || blocked.get(canonical({ domain_suffix: domain.slice(dot + 1) }))?.provesCoverage) return true;
+  }
+  return false;
+}
+
 // An earlier stop can match none, all, or an undetermined part of the questions for this matcher.
 function stopScope(predicate: TemplateDnsPredicate, matcher: CoverageMatcher | undefined): MatchScope {
   if (predicate.kind === 'logical') {
@@ -318,11 +335,17 @@ function coverageAttribution(
 ): { index?: number; complete: boolean } {
   if (!blocker?.provesCoverage) return { complete: false };
   let complete = true;
-  for (const { index, predicate } of uncertainStops) {
-    if (index >= blocker.index) break;
-    const scope = stopScope(predicate, matcher);
-    if (scope === true) return { complete: false };
-    if (scope === 'unknown') complete = false;
+  for (const stop of uncertainStops) {
+    if (stop.index >= blocker.index) break;
+    if ('predicate' in stop) {
+      const scope = stopScope(stop.predicate, matcher);
+      if (scope === true) return { complete: false };
+      if (scope === 'unknown') complete = false;
+    } else if (matcher?.field === 'domain_suffix'
+      && stop.exactDomains.some(domain => matchesDomainSuffix(domain, matcher.value))) {
+      // Exact domains can intercept part of a suffix even when their coverage keys differ.
+      complete = false;
+    }
   }
   return { index: blocker.index, complete };
 }
@@ -373,8 +396,14 @@ function describeCoverage(rules: readonly DnsRule[], servers: readonly Obj[]) {
       || (outcome.kind === 'route' && terminalServers.has(outcome.server));
     if (terminal && unconditionalBlocker === undefined) {
       const blocker: CoverageBlocker = { index, provesCoverage: !invalid && !uncertain };
-      if (!blocker.provesCoverage && rule.coverageStopPredicate) {
-        uncertainStops.push({ index, predicate: rule.coverageStopPredicate });
+      if (!blocker.provesCoverage) {
+        if (rule.coverageStopPredicate) {
+          uncertainStops.push({ index, predicate: rule.coverageStopPredicate });
+        } else if (rule.exactDomains && match !== true) {
+          const exactDomains = [...match].flatMap(([key, { value }]) =>
+            blocked.has(key) || coveredByDomainSuffix(value, blocked) ? [] : [value]);
+          if (exactDomains.length) uncertainStops.push({ index, exactDomains });
+        }
       }
       if (unconditional) unconditionalBlocker = blocker;
       for (const key of keys) if (!blocked.has(key)) blocked.set(key, blocker);
