@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { expandTemplate } from '../src/index.js';
+import { expandTemplate } from '@sing-box-config-manager/config-compiler';
 
 function input(rulesKey: string, actionKey: string, serverKey: string, server = 'missing') {
   const rule = { domain: 'docs.example', [actionKey]: 'evaluate', [serverKey]: server, tag: 'answer' };

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { expandTemplate } from '../src/index.js';
-import { ecsInput } from './template-ecs-fixture.js';
+import { expandTemplate } from '@sing-box-config-manager/config-compiler';
+import { ecsInput } from './template-ecs-fixture.ts';
 
 const domain = { domain: 'extra.example', action: 'reject' };
 const ruleSet = { rule_set: 'work-sites', action: 'reject' };

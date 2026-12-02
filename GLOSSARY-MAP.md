@@ -6,7 +6,7 @@
 - [配置管理](apps/web/GLOSSARY.md)：管理用户的配置草稿、已生效设置、机场订阅、模板与平台预设。每次生成前，配置管理系统取得本次使用的模板、节点连接参数、配置内引用、规则集目录、目标 Schema 和可信请求参数，交给 Config Compiler。
 - [配置编译](packages/config-compiler/GLOSSARY.md)：Config Compiler 读取模板，按用户的业务顺序组合 DNS 和 Route 规则，提供预览、有限推演和校验结果。通过业务校验和目标 Schema 校验后，生成可交付的 sing-box 客户端配置。登录授权和订阅交付归配置管理。
 
-以上职责描述 2026-12-01 确认的重构方向。仓库现有实现仍按固定修订解析模板和节点，发布路径仍调用原生检查。[第三阶段结论](docs/architecture/config-compiler-redesign-stage-3.md)汇总了三个阶段确认的目标行为及其与现有实现的差异。
+开发 Web App 的配置生成功能时，从 [Compiler README](packages/config-compiler/README.md) 开始。Web App 把模板、用户选好的节点和分流策略交给 Compiler，取回 sing-box 客户端配置。这条调用路径已通过 [Spec #186 验收](https://github.com/wangyingang/sing-box-config-manager/issues/186)。旧版 Recipe 要求按修订号查找模板和节点，改用 JSONC 模板的原因见[第三阶段访谈](docs/architecture/config-compiler-redesign-stage-3.md)。
 
 ## 架构决策
 

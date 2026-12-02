@@ -1,12 +1,14 @@
 # Config Compiler
 
-包名：`@sing-box-config-manager/config-compiler`。本模块把管理者保存的配置选择转换成完整的 sing-box 1.14.4 配置，检查结构、对象引用、策略顺序和已知客户端能力，并为发布生成可追溯的快照。
+假设用户想让 GitHub 走节点 `jms-s1`。配置管理系统负责取得这个节点最新的连接参数。接下来，它可以通过 `@sing-box-config-manager/config-compiler` 完成三步。
 
-管理者保存的配置选择称为 **Recipe（配置配方）**。例如，为同一人维护桌面和 Android 配置时，应创建两份 Recipe；每份固定自己的 **Client Profile（客户端档案）**，即平台与发行渠道组合。两份 Recipe 可以引用相同模板和节点修订，各自保留策略与发布版本。
+1. 用户选模板时，调用 `inspectTemplate()`，只传入 JSONC 原文。结果会列出哪些代理组允许添加成员，以及哪些出口需要用户选择。[读取模板示例](#读取-jsonc-模板开放项)
+2. 用户选好节点、排好业务顺序后，调用 `expandTemplate()`。传入模板、节点参数和本地 tag、业务策略、目标平台，以及 sing-box 的完整版本号和对应的 Schema。从 `preview` 可以看到 GitHub 规则排在什么位置，使用哪个出口。[预览与导出示例](#预览并导出-jsonc-模板)
+3. 如果想知道前面有没有规则先接管 GitHub 流量，调用 `analyzeRoute()`。要检查 DNS 查询会交给哪台服务器，调用 `analyzeDns()`。这两项检查都可选。业务校验和 Schema 校验通过后，调用 `exportConfig()` 即可取回 JSON 和实际使用的版本号。
 
-Compiler 核心只接收内存对象。调用它的可信应用或脚本负责加载依赖、管理授权、保存修订，并验证规则元数据的来源；Node 专用 `/publisher` 入口另外提供真实 `sing-box check` 和本地文件发布。Web 页面、数据库、配置订阅 HTTP 服务及其鉴权尚未实现；`renderSubscription` 是生成响应内容的函数，不是已经部署的端点。
+维护旧版 Recipe 时，参阅[从配置选择到完整配置](#从配置选择到完整配置)。旧发布工具通过 Node 的 `/publisher` 调用 `sing-box check` 并写入本地文件，见[配置发布及失败后的状态](#配置发布及失败后的状态)。
 
-阅读顺序：先看 [从配置选择到完整配置](#从配置选择到完整配置)、[草稿与编译的边界](#草稿与编译的边界)、[配置发布及失败后的状态](#配置发布及失败后的状态)；字段范围见后面的 [Route](#recipe-route-策略) 和 [DNS](#recipe-dns-策略) 章节。Recipe／Template v2 使用 [Rule Subscription v2](#稳定规则订阅recipetemplate-v2)，Recipe／Template v1 使用[固定产物绑定](#固定规则产物)。
+构建 Compiler 后，在仓库根目录运行 `pnpm --filter @sing-box-config-manager/config-compiler test:public`，即可离线验证上述公开接口。
 
 ## 读取 JSONC 模板开放项
 

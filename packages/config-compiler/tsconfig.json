@@ -3,7 +3,9 @@
   "compilerOptions": {
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
-    "types": ["node"]
+    "types": ["node"],
+    "allowImportingTsExtensions": true,
+    "paths": { "@sing-box-config-manager/config-compiler": ["./src/index.ts"] }
   },
   "include": ["src/**/*.ts", "test/**/*.ts"]
 }

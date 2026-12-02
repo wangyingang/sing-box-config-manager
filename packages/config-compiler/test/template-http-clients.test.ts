@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { expandTemplate, type TemplateExpansionInput } from '../src/index.js';
+import { expandTemplate, type TemplateExpansionInput } from '@sing-box-config-manager/config-compiler';
 import schema from '../schemas/sing-box-1.14.4.json' with { type: 'json' };
 
 const github = {

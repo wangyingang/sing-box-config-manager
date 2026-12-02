@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { expandTemplate, inspectTemplate } from '../src/index.js';
-import { ecsInput as input, ecsTemplate as template } from './template-ecs-fixture.js';
+import { expandTemplate, inspectTemplate } from '@sing-box-config-manager/config-compiler';
+import { ecsInput as input, ecsTemplate as template } from './template-ecs-fixture.ts';
 
 test('uses only the current trusted subnet for the paired ECS rules in preview and export', () => {
   const github = { domain: 'github.com', action: 'route', server: 'dns-proxy' };
@@ -21,12 +21,16 @@ test('uses only the current trusted subnet for the paired ECS rules in preview a
         action: 'evaluate', server: 'dns-proxy', tag: 'second-answer', client_subnet: subnet },
       { match_response: 'second-answer', response_rcode: 'NOERROR', rule_set: 'china-ips', action: 'respond' },
     ] : []), respondFirst, fallback];
-    const expanded = expandTemplate({ ...input, settings: ecsSettings, trustedEcsSubnet: subnet, userHttpClients: [downloads] });
+    const request = { ...input, settings: ecsSettings, trustedEcsSubnet: subnet, userHttpClients: [downloads] };
+    const expanded = expandTemplate(request);
     assert.deepEqual(expanded.preview.dns.map(rule => ({ ...rule.conditions, ...rule.action })), expected);
     const firstResponseSource = expanded.preview.dns.at(-2)?.source;
     assert.equal(firstResponseSource?.kind === 'template' && firstResponseSource.location.path, '/dns/rules/4');
     const result = expanded.exportConfig();
     assert.ok(result.ok, JSON.stringify(result.diagnostics));
+    // A download and a subscription refresh supply independent copies of the same resolved input.
+    assert.deepEqual(expandTemplate(structuredClone(request)).exportConfig(), result);
+    assert.equal(result.value.version, input.target.version);
     const config = JSON.parse(result.value.json);
     assert.deepEqual(config.dns.rules, expected);
     assert.deepEqual(config.http_clients, [downloads]);
