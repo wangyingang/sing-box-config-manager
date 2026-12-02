@@ -60,14 +60,17 @@ type DnsRule = TemplateRulePreview & CoverageProof & {
   exactDomains?: readonly string[];
   /** A hit requires one of these domains, but other conditions can still prevent a hit. */
   requiredDomains?: readonly string[];
-  queryTypeGuard?: TemplateDnsPredicate;
+  queryTypePredicate?: TemplateDnsPredicate;
   option?: 'race' | 'speculative';
 };
-// The keys prove matches. Values retain exact domains for pruning later branches after a miss.
-type ProvenCoverage = true | ReadonlyMap<string, string | undefined>;
+type CoverageMatcher = { field: string; value: string };
+// The keys compare matchers for equivalence. The values allow domain overlap checks.
+type ProvenCoverage = true | ReadonlyMap<string, CoverageMatcher>;
 // An unrecognized OR arm leaves the known keys sufficient but not exhaustive.
 type CoverageProof = { coverage: ProvenCoverage; exhaustiveCoverage: boolean };
 type CoverageBlocker = { index: number; provesCoverage: boolean };
+type QueryTypeStop = { index: number; predicate: TemplateDnsPredicate };
+type MatchScope = boolean | 'unknown';
 type Responses = ReadonlyMap<string | null, TemplateDnsQuery>;
 // Each alternative is a conjunction of factors. The predicate matches if any alternative matches.
 type Alternatives = readonly (readonly string[])[];
@@ -216,7 +219,7 @@ function nativeCoverage(conditions: Obj): CoverageProof {
     || (matchResponse !== undefined && matchResponse !== false)) return unknownCoverage;
   const fields = Object.entries(other).filter(isEnabledCondition);
   if (!fields.length) return { coverage: true, exhaustiveCoverage: true };
-  const coverage = new Map<string, string | undefined>();
+  const coverage = new Map<string, CoverageMatcher>();
   for (const [field, input] of fields) {
     // Native domain matchers form one OR group. A rule set mixed with other fields has different semantics.
     if (!domainConditions.has(field) && !(field === 'rule_set' && fields.length === 1)) return unknownCoverage;
@@ -224,16 +227,20 @@ function nativeCoverage(conditions: Obj): CoverageProof {
     if (!values.length) return unknownCoverage;
     for (const value of values) {
       if (typeof value !== 'string' || !value) return unknownCoverage;
-      coverage.set(canonical({ [field]: value }), field === 'domain' ? value : undefined);
+      coverage.set(canonical({ [field]: value }), { field, value });
     }
   }
   return { coverage, exhaustiveCoverage: true };
 }
 
+function exactDomainValues(coverage: Exclude<ProvenCoverage, true>): string[] {
+  return [...coverage.values()].flatMap(({ field, value }) => field === 'domain' ? [value] : []);
+}
+
 function exactRequestDomains({ coverage, exhaustiveCoverage }: CoverageProof): readonly string[] | undefined {
   if (!exhaustiveCoverage || coverage === true || !coverage.size) return;
-  const domains = [...coverage.values()];
-  return domains.every(domain => domain !== undefined) ? domains : undefined;
+  const domains = exactDomainValues(coverage);
+  return domains.length === coverage.size ? domains : undefined;
 }
 
 function provenCoverage(predicate: boolean | TemplateDnsPredicate): CoverageProof {
@@ -255,44 +262,75 @@ function provenCoverage(predicate: boolean | TemplateDnsPredicate): CoverageProo
     exhaustiveCoverage: false };
 }
 
-// A query type must be required on every path that matches the predicate.
-function requiresQueryType(predicate: TemplateDnsPredicate): boolean {
-  if (predicate.kind === 'logical') {
-    return !predicate.invert && (predicate.mode === 'and'
-      ? predicate.rules.some(requiresQueryType) : predicate.rules.every(requiresQueryType));
-  }
-  const { query_type: queryType, invert } = predicate.conditions;
-  return invert !== true && (Array.isArray(queryType) ? queryType.length > 0 : queryType !== undefined);
+function usesQueryType(predicate: TemplateDnsPredicate): boolean {
+  if (predicate.kind === 'logical') return predicate.rules.some(usesQueryType);
+  const queryType = predicate.conditions.query_type;
+  return Array.isArray(queryType) ? queryType.length > 0 : queryType !== undefined;
 }
 
-// Discard a stop only when its domain conditions rule out this exact question.
-function mayMatchDnsDomain(predicate: TemplateDnsPredicate, domain: string): boolean {
+function logicalScope(scopes: readonly MatchScope[], mode: 'and' | 'or'): MatchScope {
+  const decisive = mode === 'or';
+  if (scopes.includes(decisive)) return decisive;
+  return scopes.includes('unknown') ? 'unknown' : !decisive;
+}
+
+function domainScope(field: string, value: string, matcher: CoverageMatcher | undefined): MatchScope {
+  if (!matcher) return 'unknown';
+  if (field === matcher.field && value === matcher.value) return true;
+  if ((field !== 'domain' && field !== 'domain_suffix')
+    || (matcher.field !== 'domain' && matcher.field !== 'domain_suffix')) return 'unknown';
+
+  const normalizeName = (value: string) => value.toLowerCase().replace(/^\.|\.$/g, '');
+  const within = (domain: string, suffix: string) => domain === suffix || domain.endsWith('.' + suffix);
+  const ruleName = normalizeName(value);
+  const businessName = normalizeName(matcher.value);
+  if (field === 'domain' && matcher.field === 'domain') return ruleName === businessName ? 'unknown' : false;
+  if (field === 'domain') return within(ruleName, businessName) ? 'unknown' : false;
+  if (matcher.field === 'domain') return within(businessName, ruleName) ? 'unknown' : false;
+  return within(businessName, ruleName) || within(ruleName, businessName) ? 'unknown' : false;
+}
+
+// An earlier stop can match none, all, or an undetermined part of the questions for this matcher.
+function stopScope(predicate: TemplateDnsPredicate, matcher: CoverageMatcher | undefined): MatchScope {
   if (predicate.kind === 'logical') {
-    return predicate.invert || (predicate.mode === 'and'
-      ? predicate.rules.every(child => mayMatchDnsDomain(child, domain))
-      : predicate.rules.some(child => mayMatchDnsDomain(child, domain)));
+    const result = logicalScope(predicate.rules.map(child => stopScope(child, matcher)), predicate.mode);
+    return predicate.invert && typeof result === 'boolean' ? !result : result;
   }
   const { type, invert, rule_set: ruleSet, ip_cidr: ipCidr, ip_is_private: privateIp, ip_accept_any: anyIp,
     geosite, ...conditions } = predicate.conditions;
-  if (invert === true || (type !== undefined && type !== '' && type !== 'default')) return true;
+  if (type !== undefined && type !== '' && type !== 'default') return 'unknown';
   // Address or rule-set matches can satisfy the destination group even if its domains miss.
-  if (ruleSet !== undefined || ipCidr !== undefined || privateIp === true || anyIp === true || geosite !== undefined) return true;
-  const matchers = Object.entries(conditions).filter(([field]) => domainConditions.has(field));
-  if (!matchers.length) return true;
-  return matchers.some(([field, input]) => {
+  if (ruleSet !== undefined || ipCidr !== undefined || privateIp === true || anyIp === true || geosite !== undefined) return 'unknown';
+
+  const fields = Object.entries(conditions).filter(isEnabledCondition);
+  const domains = fields.filter(([field]) => domainConditions.has(field));
+  const destination = domains.length ? logicalScope(domains.flatMap(([field, input]) => {
     const values = strings(input);
-    if (field === 'domain' && values.length) return values.some(value => value.toLowerCase() === domain);
-    // A suffix must occur at the end of the name. Leave stricter matching to branch analysis.
-    if (field === 'domain_suffix' && values.length) return values.some(value => domain.endsWith(value.toLowerCase()));
-    return true;
-  });
+    return values.length ? values.map(value => domainScope(field, value, matcher)) : ['unknown'];
+  }), 'or') : true;
+  const result = destination === true && fields.length > domains.length ? 'unknown' : destination;
+  return invert === true && typeof result === 'boolean' ? !result : result;
+}
+
+function coverageAttribution(
+  blocker: CoverageBlocker | undefined, matcher: CoverageMatcher | undefined, queryTypeStops: readonly QueryTypeStop[],
+): { index?: number; complete: boolean } {
+  if (!blocker?.provesCoverage) return { complete: false };
+  let complete = true;
+  for (const { index, predicate } of queryTypeStops) {
+    if (index >= blocker.index) break;
+    const scope = stopScope(predicate, matcher);
+    if (scope === true) return { complete: false };
+    if (scope === 'unknown') complete = false;
+  }
+  return { index: blocker.index, complete };
 }
 
 function describeCoverage(rules: readonly DnsRule[], servers: readonly Obj[]) {
   const coverage: TemplateDnsCoverage[] = [];
   const unreachable = new Set<number>();
   const blocked = new Map<string, CoverageBlocker>();
-  const queryTypeStops: { index: number; predicate: TemplateDnsPredicate }[] = [];
+  const queryTypeStops: QueryTypeStop[] = [];
   const noResponses: Responses = new Map();
   let unconditionalBlocker: CoverageBlocker | undefined;
   // FakeIP routes may be skipped for internal resolution.
@@ -308,20 +346,18 @@ function describeCoverage(rules: readonly DnsRule[], servers: readonly Obj[]) {
     const uncertain = outcome.kind === 'unsupported' && (rule.option !== undefined
       || (rule.action.action !== 'evaluate' && rule.action.action !== 'route-options'));
     if (!invalid && source.kind === 'business') {
-      const matches = match === true ? [] : [...match].map(([key, domain]) => ({
-        blocker: blocked.get(key) ?? unconditionalBlocker, domain,
+      const matches = match === true ? [] : Array.from(match, ([key, matcher]): {
+        blocker: CoverageBlocker | undefined; matcher?: CoverageMatcher;
+      } => ({
+        blocker: blocked.get(key) ?? unconditionalBlocker, matcher,
       }));
-      if (!rule.exhaustiveCoverage) matches.push({ blocker: unconditionalBlocker, domain: undefined });
+      if (!rule.exhaustiveCoverage) matches.push({ blocker: unconditionalBlocker, matcher: undefined });
       // Invalid or uncertain rules stop known paths without proving a covering rule.
       if (matches.length && matches.every(({ blocker }) => blocker !== undefined)) unreachable.add(index);
-      const coveringRuleIndexes = matches.map(({ blocker }) => blocker?.provesCoverage ? blocker.index : undefined);
-      const by = [...new Set(coveringRuleIndexes.flatMap(rule => rule === undefined ? [] : [rule]))].sort((a, b) => a - b);
+      const attributions = matches.map(({ blocker, matcher }) => coverageAttribution(blocker, matcher, queryTypeStops));
+      const by = [...new Set(attributions.flatMap(({ index }) => index === undefined ? [] : [index]))].sort((a, b) => a - b);
       if (by.length) {
-        // A guarded stop can leave some questions unknown before a later covering rule.
-        const stoppedByQueryType = matches.some(({ blocker, domain }) => blocker?.provesCoverage
-          && queryTypeStops.some(({ index, predicate }) => index < blocker.index
-            && (domain === undefined || mayMatchDnsDomain(predicate, domain.toLowerCase()))));
-        const kind = coveringRuleIndexes.includes(undefined) || stoppedByQueryType ? 'partial' : 'full';
+        const kind = attributions.every(({ complete }) => complete) ? 'full' : 'partial';
         const server = outcome.kind === 'route' ? outcome.server : null;
         const business = `业务 ${JSON.stringify(source.id)} 的 DNS 匹配条件`;
         const message = kind === 'full'
@@ -336,7 +372,7 @@ function describeCoverage(rules: readonly DnsRule[], servers: readonly Obj[]) {
       || (outcome.kind === 'route' && terminalServers.has(outcome.server));
     if (terminal && unconditionalBlocker === undefined) {
       const blocker: CoverageBlocker = { index, provesCoverage: !invalid && !uncertain };
-      if (!blocker.provesCoverage && rule.queryTypeGuard) queryTypeStops.push({ index, predicate: rule.queryTypeGuard });
+      if (!blocker.provesCoverage && rule.queryTypePredicate) queryTypeStops.push({ index, predicate: rule.queryTypePredicate });
       if (unconditional) unconditionalBlocker = blocker;
       for (const key of keys) if (!blocked.has(key)) blocked.set(key, blocker);
     }
@@ -389,7 +425,7 @@ export function analyzeTemplateDns(
     return { ...rule, errors, missingPublicRuleSet, ...proof,
       exactDomains: missingPublicRuleSet ? undefined : exactRequestDomains(proof),
       requiredDomains: missingPublicRuleSet ? undefined : exactRequestDomains(domainProof),
-      queryTypeGuard: typeof predicate !== 'boolean' && requiresQueryType(predicate) ? predicate : undefined,
+      queryTypePredicate: typeof predicate !== 'boolean' && usesQueryType(predicate) ? predicate : undefined,
       option: race === true ? 'race' : speculative === true ? 'speculative' : undefined };
   });
   const { coverage, unreachable } = describeCoverage(entries, servers);
@@ -408,7 +444,7 @@ function* walkDnsRules(
     const onHit = requiredDomains && new Set(requiredDomains);
     // A miss also rules out domains sufficient to match one arm of an invalid OR.
     const onMiss = (exactDomains && new Set(exactDomains)) ?? (errors.length && coverage !== true
-      ? new Set([...coverage.values()].filter(domain => domain !== undefined)) : undefined);
+      ? new Set(exactDomainValues(coverage)) : undefined);
     return { onHit, onMiss };
   });
 
