@@ -4,7 +4,7 @@ import type { TemplateDnsPredicate } from './template-dns-analysis.js';
 import type { RuleSetConflicts } from './template-rule-sets.js';
 import type { Json, Obj } from './types.js';
 
-type Flag = { kind: 'flag'; bit: bigint; destination: boolean; knownHits: bigint; knownMisses: bigint };
+type Flag = { kind: 'flag'; bit: bigint; knownHits: bigint; knownMisses: bigint };
 export type DnsTest = boolean | Flag
   | { kind: 'domains'; mask: bigint } | { kind: 'types'; mask: bigint }
   | { kind: 'and'; terms: DnsTest[] } | { kind: 'or'; terms: DnsTest[] }
@@ -14,6 +14,11 @@ export type DnsQuestions = readonly Questions[];
 const domainFields = ['domain', 'domain_suffix', 'domain_keyword', 'domain_regex'];
 const destinationFields = [...domainFields, 'rule_set'];
 const requestFields = new Set([...destinationFields, 'query_dnssec']);
+const listFields = new Set([...destinationFields, 'response_rcode', 'query_client_subnet', 'inbound', 'network',
+  'auth_user', 'protocol', 'source_ip_cidr', 'source_port', 'source_port_range', 'port', 'port_range',
+  'process_name', 'process_path', 'process_path_regex', 'package_name', 'package_name_regex', 'user', 'user_id',
+  'network_type', 'wifi_ssid', 'wifi_bssid', 'default_interface_address', 'source_mac_address', 'source_hostname',
+  'preferred_by', 'ip_cidr', 'response_answer', 'response_ns', 'response_extra']);
 export const allQuestions: DnsQuestions = [{ domains: -1n, types: -1n, yes: 0n, no: 0n }];
 
 function combine(kind: 'and' | 'or', tests: DnsTest[]): DnsTest {
@@ -34,6 +39,7 @@ export class DnsQuestionMatches {
   private readonly types = new Map<string, bigint>();
   // A repeated opaque predicate must keep its truth value on the same path.
   private readonly flags = new Map<string, bigint>();
+  private destinationBits = 0n;
 
   constructor(rules: readonly { conditions: Obj }[]) {
     const collect = (fields: Obj) => {
@@ -59,7 +65,9 @@ export class DnsQuestionMatches {
   }
 
   private flag(key: unknown, destination = false): Flag {
-    return { kind: 'flag', bit: this.bit(this.flags, canonical(key)), destination, knownHits: 0n, knownMisses: 0n };
+    const bit = this.bit(this.flags, canonical(key));
+    if (destination) this.destinationBits |= bit;
+    return { kind: 'flag', bit, knownHits: 0n, knownMisses: 0n };
   }
 
   private bit(table: Map<string, bigint>, key: string): bigint {
@@ -155,13 +163,35 @@ export class DnsQuestionMatches {
     }) || (fields.query_dnssec !== undefined && typeof fields.query_dnssec !== 'boolean');
     if (predicate.response || scoped || invalidMatcher || keys.some(key => !requestFields.has(key))
       || (fields.rule_set !== undefined && keys.some(key => domainFields.includes(key)))) {
-      if (keys.length || scoped) terms.push(this.flag(['native', fields, predicate.response ?? null, scoped ? index : null]));
+      if (keys.length || scoped) {
+        const normalized = Object.fromEntries(Object.entries(fields).map(([key, value]) =>
+          [key, listFields.has(key) && !Array.isArray(value) ? [value] : value]));
+        terms.push(this.flag(['native', normalized, predicate.response ?? null, scoped ? index : null]));
+      }
     } else {
       if (fields.query_dnssec === true) terms.push(this.flag(['query_dnssec']));
       terms.push(this.destination(fields));
     }
     const term = combine('and', terms);
     return invert === true ? { kind: 'not', term } : term;
+  }
+
+  // Prove a common destination using the very same hit/miss operation as the
+  // walk. A path constrained only by request type or saved response is not a
+  // destination witness. Neither is an assumed overlap of two unrelated sets.
+  sharesDestination(source: DnsTest, business: DnsTest, path: DnsQuestions): boolean {
+    const impliesBoth = (witness: Questions) => !splitQuestions([witness], source)[1].length
+      && !splitQuestions([witness], business)[1].length;
+    for (const part of path) {
+      if (impliesBoth({ ...allQuestions[0], domains: part.domains })) return true;
+      let flags = part.yes & this.destinationBits;
+      while (flags) {
+        const bit = flags & -flags;
+        if (impliesBoth({ ...allQuestions[0], yes: bit })) return true;
+        flags ^= bit;
+      }
+    }
+    return false;
   }
 }
 
@@ -200,18 +230,4 @@ export function splitQuestions(input: DnsQuestions, test: DnsTest): [DnsQuestion
     }
   }
   return [hit, miss];
-}
-
-// A terminal path alone shows a conditional outcome. Attribute a covering
-// source only for a shared destination, a known domain overlap or a catch-all.
-export function destinationOverlap(left: DnsTest, right: DnsTest, path: DnsQuestions): boolean {
-  if (left === false || right === false) return false;
-  if (typeof left !== 'boolean' && left.kind === 'or') return left.terms.some(term => destinationOverlap(term, right, path));
-  if (typeof right !== 'boolean' && right.kind === 'or') return right.terms.some(term => destinationOverlap(left, term, path));
-  if (left === true || right === true) return true;
-  if (left.kind === 'domains' && right.kind === 'domains') return path.some(q => !!(q.domains & left.mask & right.mask));
-  if (left.kind === 'flag' && right.kind === 'domains') return path.some(q => !!(q.domains & right.mask & left.knownHits));
-  if (left.kind === 'domains' && right.kind === 'flag') return path.some(q => !!(q.domains & left.mask & right.knownHits));
-  return left.kind === 'flag' && left.destination && right.kind === 'flag' && left.bit === right.bit
-    && path.some(q => !(q.no & left.bit));
 }

@@ -1,5 +1,5 @@
 import { object, objects } from './json.js';
-import { allQuestions, destinationOverlap, DnsQuestionMatches, splitQuestions, type DnsQuestions, type DnsTest } from './template-dns-questions.js';
+import { allQuestions, DnsQuestionMatches, splitQuestions, type DnsQuestions, type DnsTest } from './template-dns-questions.js';
 import type { TemplateBusinessRuleSource } from './template-businesses.js';
 import type { TemplateExpansionDiagnostic, TemplateRulePreview } from './template-expansion.js';
 import {
@@ -177,7 +177,7 @@ export function analyzeTemplateDns(
   let coverage: TemplateDnsCoverage[] | undefined;
   return {
     status: 'analyzed', rules: structuredClone(rules),
-    get coverage() { return coverage ??= summarizeCoverage(entries, servers, walk); },
+    get coverage() { return coverage ??= summarizeCoverage(entries, servers, matches, walk); },
     *branches() {
       for (const { outcome, trace } of walk(entries.length, true)) {
         const steps: TemplateDnsStep[] = [];
@@ -271,7 +271,8 @@ function* walkDnsFacts(
 }
 
 function summarizeCoverage(
-  entries: readonly DnsRule[], servers: readonly Obj[], walk: (stop: number, steps: boolean) => IterableIterator<DnsFact>,
+  entries: readonly DnsRule[], servers: readonly Obj[], matches: DnsQuestionMatches,
+  walk: (stop: number, steps: boolean) => IterableIterator<DnsFact>,
 ): TemplateDnsCoverage[] {
   const businesses = entries.flatMap((entry, index) => entry.source.kind === 'business' && !entry.errors.length
     ? [{ entry, index, business: entry.source, by: new Set<number>(), complete: true }] : []);
@@ -287,7 +288,7 @@ function summarizeCoverage(
       if (!part.length) continue;
       if (outcome.rule < business.index && outcome.kind !== 'invalid-rule' && outcome.kind !== 'unsupported'
         && (outcome.kind !== 'route' || terminalServers.has(outcome.server))
-        && destinationOverlap(entries[outcome.rule].test, business.entry.test, part)) {
+        && matches.sharesDestination(entries[outcome.rule].test, business.entry.test, part)) {
         business.by.add(outcome.rule);
       } else {
         business.complete = false;
