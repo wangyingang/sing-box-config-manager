@@ -14,7 +14,7 @@ Issues 和 specs 使用本仓库的 GitHub Issues。读取、创建或更新工�
 
 ## 设计审阅
 
-推荐架构方案、总结设计决定或交付 Spec 草稿前，读取并应用 `/Users/wangyg/.codex/skills/technical-clarity/SKILL.md`，核对目标、范围、取舍与表述。
+推荐架构方案、总结设计决定或交付 Spec 草稿前，读取并应用 `$HOME/.agents/skills/technical-clarity/SKILL.md`，核对目标、范围、取舍与表述。
 
 - 推荐方案应能实现核心目标。某项限制导致目标无法满足时，先说明缺口及可选调整；用户接受调整后，再据此推荐。
 - 先描述要交付的行为，再说明配置、接口、命名和重构等实现决定。实现手段不能替代交付目标，验收应证明目标行为成立。
