@@ -22,6 +22,7 @@ __pycache__/
 
 # Machine-local files and skill links
 .DS_Store
-/.agents/skills/
+/.agents/skills/*
+!/.agents/skills/verify-project/
 /.claude/skills/
 /.dsh/skills/
