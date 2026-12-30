@@ -18,6 +18,12 @@ Issues 和 Spec 使用本仓库的 GitHub Issues。GitHub Issues 是项目 Spec 
 
 领域文档采用 multi-context 布局。涉及领域行为、术语或架构决策时，阅读 `docs/agents/domain.md`。
 
+### Design workflow
+
+开展需求访谈、组织设计决策、制作或评估原型，以及将设计结论整理为 Spec 前，阅读[设计工作流](docs/agents/design-workflow.md)。
+
+遵循用户指定的讨论方式、阶段目标及授权范围。已有需求和决定足以支持当前任务时，直接复用，无须重新访谈。
+
 ### Acceptance criteria
 
 编写或审阅 Spec、拆分实施工单、制定验收标准，以及实施涉及功能、对外契约或运行行为变化的任务前，阅读 `docs/agents/acceptance-criteria.md`。
@@ -49,7 +55,9 @@ Issues 和 Spec 使用本仓库的 GitHub Issues。GitHub Issues 是项目 Spec 
 
 用户请求实施工单或修改仓库内容时，默认采用以下流程。用户明确指定的工作区、分支、交付范围和授权边界优先。
 
-只读调查、设计讨论和审查不触发实施流程。
+只读调查、设计讨论和审查不触发实施流程。设计决定已确认、Spec 已发布、工单已创建或标记就绪，均不自动授予实施权限。用户已授权连续完成多个阶段时，按已有授权推进。
+
+仅授权制作临时原型时，按[原型验证](docs/agents/design-workflow.md#原型验证)约定执行，不默认进入正式实施和 PR 交付流程。
 
 ### 实施准备
 
