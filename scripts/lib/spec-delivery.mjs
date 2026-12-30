@@ -123,12 +123,23 @@ function validateComments(comments) {
     && (comment.author === null || nonempty(comment.author?.login)), '评论数据不完整');
 }
 
+export function readPullRequestCommits(snapshot) {
+  const commits = prConnection(snapshot, 'commits', 'id commit{oid}').map(node => node.commit?.oid);
+  requireThat(commits.every(commitId) && commits.includes(snapshot.pullRequest.headCommit), 'PR 提交历史不完整');
+  return commits;
+}
+
+export function isCodexAuthor(item) {
+  return ['chatgpt-codex-connector', 'chatgpt-codex-connector[bot]'].includes(item.author?.login);
+}
+
 function cloudReviews(comments) {
   const records = [];
   for (const comment of comments) {
-    if (!['chatgpt-codex-connector', 'chatgpt-codex-connector[bot]'].includes(comment.author?.login)) continue;
+    if (!isCodexAuthor(comment)) continue;
     const match = /<!-- codex-review-state:v1 ([\s\S]*?) -->/.exec(comment.body);
-    if (!match) continue;
+    if (!match && !comment.body.includes('<!-- codex-review-state:')) continue;
+    requireThat(match, `Codex 审查摘要格式无效：${comment.url}`);
     let state;
     try { state = JSON.parse(match[1]).code_review; }
     catch { throw new Error(`Codex 审查摘要 JSON 无效：${comment.url}`); }
@@ -137,7 +148,7 @@ function cloudReviews(comments) {
     if (state.status === 'completed') requireThat(commitId(state.commit_sha) && typeof state.has_any_findings === 'boolean'
       && typeof state.has_unresolved_findings === 'boolean', `已完成审查缺少提交或 findings 状态：${comment.url}`);
     requireThat(nonempty(comment.updatedAt) && Number.isFinite(Date.parse(comment.updatedAt)), 'Codex 审查摘要缺少有效更新时间');
-    records.push({ url: comment.url, updatedAt: comment.updatedAt, ...state });
+    records.push({ ...state, url: comment.url, updatedAt: comment.updatedAt });
   }
   return records.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
 }

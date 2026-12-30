@@ -9,15 +9,24 @@ const field = name => args.find(value => value.startsWith(name + '='))?.slice(na
 const connection = nodes => ({ totalCount: nodes.length, nodes, pageInfo: { hasNextPage: false } });
 const repo = 'example/project';
 const pr = () => ({ id: 'pr56', number: 56, url: `https://github.com/${repo}/pull/56`, state: data.merged ? 'MERGED' : 'OPEN',
-  isDraft: !!data.draft, baseRefName: 'main', headRefOid: data.head, headRefName: 'codex/test', headRepository: { nameWithOwner: data.fork ?? repo },
+  isDraft: !!data.draft, baseRefName: data.baseRefName ?? 'main', headRefOid: data.head, headRefName: 'codex/test', headRepository: { nameWithOwner: data.fork ?? repo },
   mergeCommit: data.merged ? { oid: data.merge } : null });
 let result;
 if (args[0] === 'repo' && args[1] === 'view') result = { nameWithOwner: repo };
-else if (args[0] === 'api' && args[1] === 'graphql') {
+else if (args[0] === 'api' && args[1] === `repos/${repo}/compare/${data.reviewHead}...${data.head}?per_page=1`) {
+  result = { base: data.reviewHead, ancestor: data.ancestor ?? data.reviewHead, status: 'ahead' };
+} else if (args[0] === 'api' && args[1] === 'graphql') {
   const query = field('query');
   if (data.failRead) throw new Error('GitHub read unavailable');
-  if (query.includes('node(id:')) result = { data: { node: { ...data.threads[0], comments: connection([]) } } };
-  else {
+  if (query.includes('node(id:')) {
+    const thread = data.threads.find(item => item.id === field('id'));
+    result = { data: { node: { ...thread, comments: connection(thread.comments ?? []) } } };
+  } else {
+    if (data.onRecheck && query.includes('comments(first:')) {
+      data.commentReads = (data.commentReads ?? 0) + 1;
+      if (data.commentReads === 2) Object.assign(data, data.onRecheck);
+      save();
+    }
     const value = pr();
     if (query.includes('closingIssuesReferences')) {
       if (data.moveOnGuard && (data.prReads ?? 0) > 0) value.headRefOid = 'f'.repeat(40);
@@ -28,18 +37,19 @@ else if (args[0] === 'api' && args[1] === 'graphql') {
         { id: 'ci1', __typename: 'CheckRun', name: 'Workspace checks', status: 'COMPLETED', conclusion: 'SUCCESS', detailsUrl: 'https://example.com/ci' },
       ]),
     };
+    else if (query.includes('commits(first:')) value.commits = connection((data.commits ?? [data.head]).map(oid => ({ id: oid, commit: { oid } })));
     else if (query.includes('reviewThreads(')) value.reviewThreads = connection(data.threads ?? []);
     else if (query.includes('reviews(')) value.reviews = connection(data.reviews ?? []);
     else value.comments = connection(data.noCloud ? [] : [{ id: 'cloud', url: 'https://example.com/review', author: { login: 'chatgpt-codex-connector[bot]' },
-      createdAt: '2026-11-18T00:00:00Z', updatedAt: '2026-11-18T00:00:00Z', body: '<!-- codex-review-state:v1 '+JSON.stringify({ code_review: {
-        commit_sha: data.reviewHead ?? data.head, status: data.reviewStatus ?? 'completed', has_any_findings: false, has_unresolved_findings: !!data.findings,
+      createdAt: '2026-11-18T00:00:00Z', updatedAt: '2026-11-18T00:00:00Z', body: data.brokenSummary ? '<!-- codex-review-state:v1 {' : '<!-- codex-review-state:v1 '+JSON.stringify({ code_review: {
+        commit_sha: data.reviewHead ?? data.head, status: data.reviewStatus ?? 'completed', has_any_findings: !!data.findings, has_unresolved_findings: !!data.findings,
       } })+' -->' }]);
     result = { data: { repository: { nameWithOwner: repo, defaultBranchRef: { name: 'main' }, pullRequest: value } } };
   }
 } else if (args[0] === 'issue' && args[1] === 'view') {
   const closed = data.merged && !data.noAutoClose || data.closed;
   result = { number: Number(args[2]), url: `https://github.com/${repo}/issues/${args[2]}`, state: closed ? 'CLOSED' : 'OPEN', stateReason: closed ? data.closeReason ?? 'COMPLETED' : null };
-} else if (args[0] === 'run' && args[1] === 'view') result = { headSha: data.runHead ?? data.head, status: 'completed', conclusion: 'success',
+} else if (args[0] === 'run' && args[1] === 'view') result = { headSha: data.runHead ?? data.head, status: data.runStatus ?? 'completed', conclusion: 'success',
   url: 'https://example.com/run', jobs: [{ status: 'completed', conclusion: 'success', name: 'Native sing-box' }] };
 else {
   const kind = args.slice(0, 2).join(' ');

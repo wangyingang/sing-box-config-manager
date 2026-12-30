@@ -8,7 +8,7 @@ import test from 'node:test';
 
 const script = fileURLToPath(new URL('../close-pr.mjs', import.meta.url));
 const ghFixture = fileURLToPath(new URL('./fixtures/closeout-github.cjs', import.meta.url));
-function fixture(t) {
+function fixture(t, { twoRounds = false } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'pr-closeout-')));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const origin = join(root, 'origin.git'), main = join(root, 'main'), task = join(root, 'task'), evidence = join(task, '.verification');
@@ -21,6 +21,13 @@ function fixture(t) {
   git(main, 'add', '.'); git(main, 'commit', '-m', 'base'); git(main, 'push', 'origin', 'main');
   const base = git(main, 'rev-parse', 'HEAD');
   git(main, 'worktree', 'add', task, '-b', 'codex/test');
+  const commits = [];
+  if (twoRounds) {
+    for (const message of ['initial review', 'second review']) {
+      git(task, 'commit', '--allow-empty', '-m', message);
+      commits.push(git(task, 'rev-parse', 'HEAD'));
+    }
+  }
   writeFileSync(join(task, 'tracked.txt'), 'task\n');
   git(task, 'add', '.'); git(task, 'commit', '-m', 'task'); git(task, 'push', 'origin', 'codex/test');
   const head = git(task, 'rev-parse', 'HEAD');
@@ -32,7 +39,7 @@ function fixture(t) {
   const bin = join(root, 'bin'); mkdirSync(bin);
   copyFileSync(ghFixture, join(bin, 'gh')); chmodSync(join(bin, 'gh'), 0o755);
   const dataPath = join(root, 'github.json'), callsPath = join(root, 'calls.jsonl');
-  const data = { origin, head, base };
+  const data = { origin, head, base, commits: [...commits, head] };
   const realGit = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
   let run = 0;
   return { root, origin, main, task, evidence, head, data, git,
@@ -101,8 +108,32 @@ test('显式执行完成合并、归档、清理、同步及一次交付记录',
   assert.equal(result.remote.edited, '- [x] 已由 Agent 验收\n');
   assert.deepEqual(result.remote.records.map(record => record.kind), ['pr comment', 'issue comment']);
   assert.equal(result.remote.records[0].body, result.remote.records[1].body);
-  assert.equal(result.calls.filter(args => args[0] === 'api' && args.some(arg => arg.includes('statusCheckRollup'))).length, 1);
+  assert.equal(result.calls.filter(args => args[0] === 'api' && args.some(arg => arg.includes('statusCheckRollup'))).length, 2);
   assert.ok(result.calls.find(args => args[0] === 'pr' && args[1] === 'merge').includes('--match-head-commit'));
+});
+
+for (const [change, update, reason] of [
+  ['CI 重新运行', { ciState: 'PENDING' }, /CI/],
+  ['CI 失败', { ciState: 'FAILURE' }, /CI/],
+  ['额外 CI 重新运行', { runStatus: 'in_progress' }, /CI run/],
+  ['云端审查开始', { reviewStatus: 'running' }, /Codex/],
+  ['新增请求修改', { reviews: [{ id: 'r', url: 'https://example.com/r', body: '请修改', author: { login: 'reviewer' },
+    state: 'CHANGES_REQUESTED', commit: null, submittedAt: '2026-11-18T00:00:00Z' }] }, /请求修改/],
+  ['新增未解决讨论', { threads: [{ id: 'late', isResolved: false, isOutdated: true }] }, /threads/],
+  ['关闭关联变化', { references: [48, 49] }, /关联|意外/],
+  ['关联工单已关闭', { closed: true }, /工单/],
+  ['目标分支变化', { baseRefName: 'other' }, /变化|目标/],
+]) test(`初检通过后${change}，合并前停止且保留任务资源`, t => {
+  const f = fixture(t);
+  f.data.onRecheck = update;
+  const result = f.run(['--apply', '--ci-run', '123']);
+  assert.equal(result.code, 1, result.stdout);
+  assert.equal(result.remote.commentReads, 2);
+  assert.match(result.report.errors.join('\n'), reason);
+  assert.deepEqual(mutations(result.calls), []);
+  assert.equal(f.git(f.main, 'rev-parse', 'HEAD'), f.data.base);
+  assert.equal(f.git(f.task, 'rev-parse', 'HEAD'), f.head);
+  assert.equal(f.git(f.origin, 'rev-parse', 'refs/heads/codex/test'), f.head);
 });
 
 for (const [fault, setup, expected] of [
@@ -360,4 +391,190 @@ test('显式恢复不会将 NOT_PLANNED 冒充 completed', t => {
   assert.match(result.report.errors.join('\n'), /NOT_PLANNED/);
   assert.deepEqual(mutations(result.calls), []);
   assert.ok(existsSync(f.task));
+});
+
+const bot = { login: 'chatgpt-codex-connector' };
+const reviewBody = { id: 'body', author: bot, url: 'https://example.com/review/1', body: 'Check validation',
+  submittedAt: '2026-11-18T00:00:00Z', state: 'COMMENTED', commit: null };
+
+function exceptionFixture(t, count = 0) {
+  const f = fixture(t, { twoRounds: true });
+  f.data.reviewHead = f.data.commits[1];
+  const path = join(f.root, 'exception.json');
+  const record = { repository: 'example/project', pr: 56, head: f.head, authorized: true,
+    rounds: f.data.commits.slice(0, 2).map((commit, i) => ({ commit, evidence: `review-${i}.json` })),
+    changes: '修复字段引用', verification: '/private/local-evidence', risks: '未运行完整集成测试', findings: [] };
+  if (count) {
+    f.data.findings = true;
+    f.data.reviews = [reviewBody];
+    f.data.threads = Array.from({ length: count }, (_, i) => {
+      const url = 'https://example.com/comment/' + i;
+      record.findings.push({ sources: [reviewBody.url, url], resolution: 'fixed', reason: '修复引用', verification: '公开接口回归' });
+      return { id: 't' + i, isResolved: true, isOutdated: i === 0,
+        comments: [{ id: 'c' + i, author: bot, body: 'Missing reference ' + i, url }] };
+    });
+  }
+  return { ...f, record, path, runException(args = [], options) {
+    writeFileSync(path, JSON.stringify(record));
+    return f.run(['--review-exception', path, ...args], options);
+  } };
+}
+
+test('#265 无工单、#260 早期 findings 已解决，当前 head 使用默认路径', t => {
+  const f = fixture(t); f.data.references = [];
+  for (const reviews of [[], [reviewBody]]) {
+    f.data.reviews = reviews;
+    f.data.threads = reviews.map(() => ({ id: 'resolved', isResolved: true, isOutdated: true }));
+    const result = f.run([], { actions: false, issues: [] });
+    assert.equal(result.code, 0, result.stdout);
+    assert.equal(result.report.review.decision, 'default');
+    assert.deepEqual(mutations(result.calls), []);
+  }
+});
+
+test('#236 两轮后继续修复，默认阻止，显式例外可预览和执行，公开正文不含本地证据', t => {
+  const f = exceptionFixture(t);
+  const blocked = f.run(['--apply']);
+  assert.equal(blocked.code, 1);
+  assert.match(blocked.report.errors[0], /未覆盖最终 head/);
+  assert.deepEqual(mutations(blocked.calls), []);
+  const preview = f.runException();
+  assert.equal(preview.code, 0, preview.stdout);
+  assert.deepEqual(mutations(preview.calls), []);
+  assert.equal(preview.report.review.coverage, 'ancestor');
+  assert.equal(preview.report.review.decision, 'exception');
+  const result = f.runException(['--apply']);
+  assert.equal(result.code, 0, result.stdout);
+  assert.deepEqual(result.report.reviewException, f.record);
+  assert.equal(result.report.acceptance, 'not-evaluated');
+  const body = result.remote.records[0].body;
+  for (const value of [f.head, f.data.reviewHead, f.data.merge, '未经云端复审']) assert.ok(body.includes(value));
+  assert.doesNotMatch(body, /local-evidence|review-0.json|authorized/);
+});
+
+for (const [pr, count] of [[203, 3], [208, 2]]) test(`#${pr} 旧摘要仍有 findings，按来源逐条复核且保留原始结论`, t => {
+  const f = exceptionFixture(t, count);
+  const last = f.record.findings.pop();
+  f.record.findings[0].sources.push(last.sources[1]);
+  assert.match(f.runException().report.errors[0], /逐条记录/);
+  f.record.findings[0].sources.pop();
+  const missing = f.runException(['--apply']);
+  assert.equal(missing.code, 1);
+  assert.match(missing.report.errors[0], /逐条复核/);
+  assert.deepEqual(mutations(missing.calls), []);
+  f.record.findings.push(last);
+  const result = f.runException(['--apply']);
+  assert.equal(result.code, 0, result.stdout);
+  assert.equal(result.report.evidence.cloud[0].has_unresolved_findings, true);
+  assert.equal(result.report.reviewException.findings.length, count);
+  assert.match(result.remote.records[0].body, /仍标记有未解决 findings/);
+});
+
+for (const [fault, change, reason] of [
+  ['仓库', r => { r.repository = 'other/project'; }, /仓库/],
+  ['PR', r => { r.pr = 57; }, /PR/],
+  ['最终 head', r => { r.head = r.rounds[0].commit; }, /head/],
+  ['首轮提交不属于 PR', (r, d) => { r.rounds[0].commit = d.base; }, /提交历史/],
+  ['截断的摘要', (_, d) => { d.brokenSummary = true; }, /摘要格式/],
+  ['审查 SHA', r => { r.rounds[1].commit = r.head; }, /审查提交/],
+  ['仅一轮', r => { r.rounds.shift(); }, /两轮/],
+  ['重复证据', r => { r.rounds[1].evidence = r.rounds[0].evidence; }, /两轮/],
+  ['无授权', r => { r.authorized = false; }, /授权/],
+  ['空白验证', r => { r.verification = ' '; }, /验证/],
+  ['非 PR 提交', (_, d) => { d.commits = [d.head]; }, /提交历史/],
+  ['非祖先', (_, d) => { d.ancestor = d.base; }, /祖先/],
+  ['摘要缺失', (_, d) => { d.noCloud = true; }, /缺少/],
+  ['审查运行中', (_, d) => { d.reviewStatus = 'running'; }, /未完成/],
+  ['CI 身份错误', (_, d) => { d.ciHead = d.base; }, /CI/],
+  ['未声明跳过', (_, d) => { d.checks = [{ id: 'ci', __typename: 'CheckRun', name: 'Native', status: 'COMPLETED', conclusion: 'SKIPPED' }]; }, /跳过/],
+  ['未解决过时讨论', (_, d) => { d.threads[0].isResolved = false; }, /threads/],
+  ['仍有请求修改', (_, d) => { d.reviews = [{ ...reviewBody, state: 'CHANGES_REQUESTED' }]; }, /请求修改/],
+  ['未知处理结论', r => { r.findings[0].resolution = 'pending'; }, /处理结论/],
+  ['未获接受的范围外问题', r => { r.findings[0].resolution = 'out-of-scope'; }, /用户接受/],
+  ['缺少修复证据', r => { delete r.findings[0].verification; }, /验证依据/],
+  ['遗漏正文', r => { r.findings[0].sources.shift(); }, /逐条复核/],
+  ['非本 PR 来源', r => { r.findings[0].sources.push('foreign'); }, /来源/],
+  ['最新 head 仍有问题', (_, d) => { d.reviewHead = d.head; }, /不适用/],
+  ['工单关联不符', (_, d) => { d.references = [48, 49]; }, /意外/],
+  ['合并前审查内容变化', (_, d) => { d.onRecheck = { reviews: [{ ...reviewBody, body: 'changed' }] }; }, /审查依据变化/],
+]) test(`审查例外不能放行：${fault}`, t => {
+  const f = exceptionFixture(t, 1);
+  change(f.record, f.data);
+  const result = f.runException(['--apply']);
+  assert.equal(result.code, 1, result.stdout);
+  assert.match(result.report.errors[0], reason);
+  assert.deepEqual(mutations(result.calls), []);
+  assert.ok(existsSync(f.task));
+  assert.equal(f.git(f.origin, 'rev-parse', 'refs/heads/codex/test'), f.head);
+});
+
+test('例外合并与清理分开授权，回执绑定实际合并提交，重查当前审查状态', t => {
+  const f = exceptionFixture(t, 1);
+  const merged = f.runException(['--apply', '--merge', '--subject', 'test: 仅合并'], { actions: false });
+  assert.equal(merged.code, 0, merged.stdout);
+  assert.ok(existsSync(f.task));
+  const receipt = join(merged.output, 'report.json');
+  const retry = () => f.run(['--apply', '--review-exception', receipt]);
+  f.data.merge = f.data.base;
+  assert.match(retry().report.errors[0], /合并提交/);
+  f.data.merge = merged.remote.merge;
+  const comment = f.data.threads[0].comments[0], original = comment.body;
+  comment.body = 'new issue';
+  assert.match(retry().report.errors[0], /审查依据变化/);
+  f.data.threads[0].comments[0].body = original;
+  f.data.threads.push({ id: 'late', isResolved: false, isOutdated: false });
+  assert.match(retry().report.errors[0], /threads/);
+  assert.ok(existsSync(f.task));
+  f.data.threads.pop();
+  const result = retry();
+  assert.equal(result.code, 0, result.stdout);
+  assert.ok(!mutations(result.calls).some(args => args[1] === 'merge'));
+  assert.equal(existsSync(f.task), false);
+});
+
+test('例外合并回复丢失，核实实际合并提交后恢复，不重复合并', t => {
+  const f = exceptionFixture(t);
+  f.data.lostMergeResponse = true;
+  const lost = f.runException(['--apply']);
+  assert.equal(lost.code, 1);
+  assert.ok(lost.remote.merged);
+  assert.match(f.runException(['--apply']).report.errors[0], /合并提交/);
+  f.record.mergeCommit = lost.remote.merge;
+  const result = f.runException(['--apply']);
+  assert.equal(result.code, 0, result.stdout);
+  assert.ok(!mutations(result.calls).some(args => args[1] === 'merge'));
+});
+
+test('禁止把私有例外记录误传为 PR 或工单正文', t => {
+  const f = exceptionFixture(t);
+  for (const args of [['--record', f.path], ['--issue-body', '48=' + f.path]]) {
+    const result = f.runException(['--apply', ...args]);
+    assert.match(result.report.errors[0], /禁止/);
+    assert.deepEqual(mutations(result.calls), []);
+  }
+});
+
+test('新审查覆盖最终 head 后按默认路径交付多个工单', t => {
+  const f = exceptionFixture(t);
+  f.data.references = [48, 49];
+  const options = { issues: [48, 49] };
+  f.data.reviewHead = f.head;
+  assert.match(f.runException(['--apply'], options).report.errors[0], /移除 --review-exception/);
+  const result = f.run(['--apply'], options);
+  assert.equal(result.code, 0, result.stdout);
+  assert.equal(result.report.review.decision, 'default');
+  assert.deepEqual(result.report.issues.map(issue => issue.stateReason), ['COMPLETED', 'COMPLETED']);
+  assert.deepEqual(result.remote.records.map(record => record.kind), ['pr comment', 'issue comment', 'issue comment']);
+});
+
+test('例外校验覆盖仅出现在审查正文的问题，范围外结论需接受并说明后续处置', t => {
+  const f = exceptionFixture(t, 1);
+  f.data.threads = [];
+  f.record.findings = [];
+  assert.match(f.runException().report.errors[0], /逐条复核/);
+  f.record.findings.push({ sources: [reviewBody.url], reason: '不影响当前契约', resolution: 'out-of-scope',
+    accepted: true, followUp: '另行跟踪' });
+  const preview = f.runException();
+  assert.equal(preview.code, 0, preview.stdout);
+  assert.deepEqual(mutations(preview.calls), []);
 });

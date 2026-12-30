@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { createReportDirectory } from './audit-output.mjs';
 import { github, readPullRequest, readIssue, deliveryErrors, requireThat } from './github-delivery.mjs';
+import { checkReview, readException, reviewMarkdown } from './closeout-review.mjs';
 import { readPullRequestEvidence } from './spec-delivery.mjs';
 import { git, assertClean, assertMain, inspectWorkspace, assertTask, assertBranchUnused, archiveEvidence, verifyArchives, remoteHead } from './closeout-workspace.mjs';
 
@@ -18,24 +19,26 @@ function checkDelivery(snapshot, issues, expected, phase, allowOpenIssues = fals
   const errors = deliveryErrors(snapshot, issues, expected, phase, { allowOpenIssues });
   requireThat(errors.length === 0, errors.join('; '));
 }
-function checkEvidence(evidence, head, allowedSkips) {
-  const { ci, cloud, reviews, threads } = evidence;
+function checkEvidence(report, snapshot, options, exception) {
+  const head = snapshot.pullRequest.headCommit;
+  const { repository } = snapshot;
+  report.review = { execution: 'unknown', decision: 'blocked' };
+  report.evidence = readPullRequestEvidence(snapshot);
+  checkReview(report, snapshot, exception);
+  const { ci } = report.evidence;
   requireThat(ci.commit === head && ci.state === 'SUCCESS' && ci.checks.length > 0, 'CI 未完成、失败、缺失或未覆盖当前 PR head');
   for (const check of ci.checks) {
     if (check.__typename === 'StatusContext') requireThat(check.state === 'SUCCESS', `CI ${check.context} 未通过`);
     else requireThat(check.status === 'COMPLETED' && (check.conclusion === 'SUCCESS'
-      || check.conclusion === 'SKIPPED' && allowedSkips.includes(check.name)), `CI ${check.name} 未通过或跳过未声明`);
+      || check.conclusion === 'SKIPPED' && options.allowedSkips.includes(check.name)), `CI ${check.name} 未通过或跳过未声明`);
   }
-  requireThat(cloud.length > 0, '缺少可核对的 Codex 审查摘要；先按仓库流程确认审查结果');
-  for (const review of cloud.slice(0, 1)) requireThat(review.status === 'completed' && review.commit_sha === head
-    && review.has_unresolved_findings === false, '已触发的 Codex 审查未完成、未覆盖当前 head 或仍有未解决 findings');
-  requireThat(threads.every(thread => thread.isResolved), '存在未解决的 review threads');
-  requireThat(!reviews.some(review => review.state === 'CHANGES_REQUESTED' && !review.author?.login), '存在无法归属的请求修改 review');
-  const latest = new Map();
-  for (const review of [...reviews].sort((a, b) => String(a.submittedAt).localeCompare(String(b.submittedAt)))) {
-    if (review.author?.login && ['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(review.state)) latest.set(review.author.login, review.state);
-  }
-  requireThat(![...latest.values()].includes('CHANGES_REQUESTED'), '仍有请求修改的 review');
+  report.runs = options.ciRuns.map(id => {
+    const run = github('run', 'view', id, '--repo', repository, '--json', 'headSha,status,conclusion,jobs,url');
+    requireThat(run.headSha === head && run.status === 'completed' && run.conclusion === 'success'
+      && run.jobs.length > 0 && run.jobs.every(job => job.status === 'completed' && (job.conclusion === 'success'
+        || job.conclusion === 'skipped' && options.allowedSkips.includes(job.name))), `指定 CI run ${id} 未通过或身份不符`);
+    return run;
+  });
 }
 
 function deliveryMarkdown(report, prefix) {
@@ -48,7 +51,7 @@ function deliveryMarkdown(report, prefix) {
     + `- 已完成步骤：${report.steps.filter(step => step.status === 'completed').map(step => step.name).join('、') || (report.status === 'planned' ? '只读预览' : '无需重复执行合并或清理')}\n`
     + `- CI：${report.evidence.ci.state}，覆盖 \`${report.evidence.ci.commit}\`；跳过项：${skipped.join('、') || '无'}\n`
     + report.runs.map(run => `- 额外 CI：[运行](${run.url}) ${run.status}/${run.conclusion}，覆盖 \`${run.headSha}\`\n`).join('')
-    + `- Codex 审查：${report.evidence.cloud[0] ? `${report.evidence.cloud[0].status}，覆盖 \`${report.evidence.cloud[0].commit_sha}\`` : '未发现已触发的摘要'}\n`
+    + reviewMarkdown(report)
     + `- 证据归档：${report.archives.length} 份；源码身份、原始审查和 CI 数据见本次本地 report.json\n`;
 }
 
@@ -71,20 +74,18 @@ export async function closePullRequest(options) {
     report.issues = options.issues.map(number => readIssue(repository, number));
     const phase = initial.pullRequest.state === 'MERGED' ? 'after-merge' : 'before-merge';
     checkDelivery(initial, report.issues, options.issues, phase, options.merge && phase === 'after-merge');
-    report.evidence = readPullRequestEvidence(initial);
-    checkEvidence(report.evidence, initial.pullRequest.headCommit, options.allowedSkips);
-    report.runs = options.ciRuns.map(id => {
-      const run = github('run', 'view', id, '--repo', repository, '--json', 'headSha,status,conclusion,jobs,url');
-      requireThat(run.headSha === initial.pullRequest.headCommit && run.status === 'completed' && run.conclusion === 'success'
-        && run.jobs.length > 0 && run.jobs.every(job => job.status === 'completed' && (job.conclusion === 'success'
-          || job.conclusion === 'skipped' && options.allowedSkips.includes(job.name))), `指定 CI run ${id} 未通过或身份不符`);
-      return run;
-    });
+    const exception = options.reviewException ? await readException(options.reviewException) : undefined;
+    checkEvidence(report, initial, options, exception);
     requireThat(phase === 'after-merge' || options.merge || !options.apply, 'PR 尚未合并；清理或同步不能代替合并授权');
     const workspace = await inspectWorkspace(options, initial, output);
     report.workspace = workspace;
     const prefix = options.record ? await readFile(options.record, 'utf8') : '';
     const bodies = await Promise.all(options.issueBodies.map(async item => ({ ...item, body: await readFile(item.path, 'utf8') })));
+    if (exception) {
+      const privateRecord = exception.raw.trim();
+      requireThat(![prefix, ...bodies.map(item => item.body)].some(body => body.includes(privateRecord)),
+        '禁止将审查例外文件作为公开记录或工单正文');
+    }
     if (!options.apply) {
       report.status = 'planned';
       await writeFile(join(output, 'delivery.md'), deliveryMarkdown(report, prefix), { flag: 'wx', mode: 0o600 });
@@ -93,12 +94,16 @@ export async function closePullRequest(options) {
     if (options.cleanup) report.archives = await step('archive-evidence', () => archiveEvidence(workspace, output));
     let snapshot = initial;
     if (options.merge && phase === 'before-merge') {
+      checkEvidence(report, initial, options, exception && { ...exception, prior: report.evidence });
+      report.issues = options.issues.map(number => readIssue(repository, number));
+      checkDelivery(initial, report.issues, options.issues, phase);
       requireThat(isDeepStrictEqual(initial, readPullRequest(repository, options.pr, { includeHead: true })), '合并前 PR 或关闭关联发生变化');
       await step('merge', () => writeGitHub('pr', 'merge', String(options.pr), '--repo', repository, '--squash',
         '--match-head-commit', options.expectedHead, '--subject', options.subject));
       snapshot = readPullRequest(repository, options.pr, { includeHead: true });
       requireThat(snapshot.pullRequest.headCommit === options.expectedHead, '合并后的 PR head 身份变化');
       requireThat(snapshot.pullRequest.state === 'MERGED' && snapshot.pullRequest.mergeCommit, '未确认实际合并，停止工单收尾');
+      report.after = snapshot;
       report.issues = options.issues.map(number => readIssue(repository, number));
     }
     if (options.merge) {
