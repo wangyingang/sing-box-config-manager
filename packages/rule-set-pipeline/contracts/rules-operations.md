@@ -48,7 +48,7 @@ main 的 sync/pin/resume 写入受 `RULE_UPDATE_ENABLED` 控制，cleanup 写入
 
 活动维护先交给 cleanup，确认恢复可写后再调用 sync。仅关联已登记交付、且无整体或逐集共享异常的 pending 可以路由到 sync 恢复。sync 重新读取持久状态并核对原操作、回执、摘要、意图和 heads/CAS。sync 仍 pending、共享状态未明或更新门禁关闭导致登记交付仍待恢复时，停止后续 cleanup。缺少登记依据、损坏、不可读、目标不符及迁移归属未决状态继续阻断。
 
-Actions 的 main 目标使用 `RULE_ARTIFACT_TOKEN`；acceptance-* 目标只使用独立 `RULE_ACCEPTANCE_TOKEN`，缺少时失败，不回落生产凭据。源码配置读取使用工作流 `GITHUB_TOKEN`。隔离 token 只授予产物仓库 Contents 读写权限，但权限范围仍是仓库；分支范围由可信目标校验约束。Secret 的设置位置与最小权限见[模块凭据说明](../docs/automation.md)。
+Actions 对需要实际写入产物仓库的 main 目标使用 `RULE_ARTIFACT_TOKEN`，对需要实际写入的 acceptance-* 目标只使用独立的 `RULE_ACCEPTANCE_TOKEN`。所需写凭据缺失或不可用时失败，不回落到其他身份。status、dry-run 及生产门禁关闭而未应用的操作不要求或注入产物写凭据。源码配置、GitHub 上游来源和公开产物 API 使用工作流只读 `GITHUB_TOKEN`，公开 Raw 和 Git 查询、拉取使用匿名 HTTPS。配置修订只解析指定的分支 ref，不接受同名 tag。凭据范围及 schedule 双门禁见[执行身份与门禁](../docs/automation.md#执行身份与门禁)。
 
 同一目标的工作流使用同一 concurrency 组，业务远端校验继续生效。Actions 摘要和 JSON artifact 保存实际结果；GitHub 原生失败通知依赖账号设置，不承载独立业务邮件契约。通知设置和手工参数对照见[模块操作说明](../docs/automation.md)。
 

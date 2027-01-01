@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { githubEnvironment } from './process-environment.js';
 import { githubPublicationRepository, type PublicationRepository } from './publication-repository.js';
 
 export const ARTIFACT_REPOSITORY = 'wangyingang/sing-box-rule-artifacts';
@@ -15,7 +16,7 @@ export class GitHubHttpError extends Error {
   }
 }
 
-/** Uses the existing gh login; credentials never enter files or published records. */
+/** Only the local CLI may omit the identity to use the existing gh login. */
 export function ghJson(args: string[], input?: unknown, token?: string): Promise<any> {
   // Identify the failing API without recording credentials, bodies or query values.
   const methodIndex = args.indexOf('--method');
@@ -25,12 +26,15 @@ export function ghJson(args: string[], input?: unknown, token?: string): Promise
     ? `${method} ${path}: ` : '';
   return new Promise((resolve, reject) => {
     const child = execFile('gh', args, { timeout: 120_000, maxBuffer: 16 * 1024 * 1024,
-      ...(token ? { env: { ...process.env, GH_TOKEN: token } } : {}) }, (error, stdout, stderr) => {
+      env: token === undefined ? process.env : githubEnvironment(token) }, (error, stdout, stderr) => {
       if (error) {
-        const message = `gh failed: ${request}${stderr.trim() || error.message}`;
         const status = /^gh: .* \(HTTP (\d{3})\)$/m.exec(stderr)?.[1];
+        // An authenticated child can echo headers, inputs or a query in stderr.
+        const detail = token === undefined ? stderr.trim() || error.message
+          : status ? `HTTP ${status}` : error.killed ? 'timed out' : `exit ${error.code ?? 'unknown'}`;
+        const message = `gh failed: ${request}${detail}`;
         reject(status && !error.killed ? new GitHubHttpError(Number(status), message) : new Error(message));
-      } else { try { resolve(stdout.trim() ? JSON.parse(stdout) : null); } catch (error) { reject(error); } }
+      } else { try { resolve(stdout.trim() ? JSON.parse(stdout) : null); } catch { reject(new Error(`gh failed: ${request}invalid JSON response`)); } }
     });
     if (input !== undefined) child.stdin!.end(JSON.stringify(input));
   });

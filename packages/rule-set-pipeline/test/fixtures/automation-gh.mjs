@@ -20,21 +20,31 @@ function request() {
     const run = state.runs.find(run => run.id === Number(args[2]));
     const rows = ['changing', 'deleting', 'fixed'].map(id => ({ id, status: 'delivered', current: { versionId: `version-${id}` } }));
     writeFileSync(`${destination}/rule-result.json`, JSON.stringify({ event: run.event, target: state.target, exitCode: 0,
-      results: [{ operation: 'sync', configurationRevision: state.sourceHead, results: rows }] }));
+      results: [{ operation: 'sync', target: { branch: state.target },
+        configurationOrigin: 'wangyingang/sing-box-config-manager@' + state.target, configurationRevision: state.sourceHead, results: rows }] }));
     writeFileSync(`${destination}/rule-execution.json`, JSON.stringify({ runId: String(run.id), runAttempt: '1',
-      eventSha: run.head_sha, workflowSha: scenario === 'workflow-sha-mismatch' ? 'b'.repeat(40) : run.head_sha,
-      checkoutCommit: scenario === 'checkout-sha-mismatch' ? 'b'.repeat(40) : state.sourceHead }));
+      executionMode: run.event === 'push' || scenario === 'readonly-mode-mismatch' ? 'acceptance' : 'read_only',
+      selectionReason: 'fixture', eventSha: run.head_sha, workflowSha: scenario === 'workflow-sha-mismatch' ? 'b'.repeat(40) : run.head_sha,
+      checkoutCommit: scenario === 'checkout-sha-mismatch' ? 'b'.repeat(40) : run.head_sha }));
     return null;
   }
   if (args[0] !== 'api') throw new Error(`Unexpected fake gh request: ${args.join(' ')}`);
-  if (path.endsWith('/actions/variables')) return { variables: [] };
+  if (path.includes('/actions/variables?')) return { variables: [] };
   if (path.includes('/git/ref/heads/')) {
     const moved = path.endsWith(`/heads/${process.env.RULE_AUTOMATION_BRANCH}`)
       && (scenario === 'initial-head-moved' || (scenario === 'head-moved-during-run' && state.runs.length));
+    if (scenario === 'readonly-head-moved' && state.runs.length > 1 && path.endsWith(`/sing-box-rule-artifacts/git/ref/heads/${state.target}`)) {
+      return { object: { sha: 'c'.repeat(40) } };
+    }
     return { object: { sha: moved ? 'b'.repeat(40) : implementation } };
   }
   if (path.includes('/actions/workflows/') && path.includes('/runs?')) return { workflow_runs: state.runs };
   if (/\/actions\/runs\/\d+$/.test(path)) return state.runs.find(run => run.id === Number(path.split('/').at(-1)));
+  if (path.endsWith('/attempts/1/jobs')) {
+    const active = path.endsWith('/runs/1/attempts/1/jobs') ? 'acceptance' : scenario === 'readonly-job-mismatch' ? 'production' : 'read_only';
+    return { jobs: ['plan', 'production', 'acceptance', 'read_only'].map(name =>
+      ({ name, conclusion: name === 'plan' || name === active ? 'success' : 'skipped' })) };
+  }
   if (path.endsWith('/dispatches')) {
     state.runs.push({ ...state.runs[0], id: 2, event: 'workflow_dispatch', head_branch: process.env.RULE_AUTOMATION_BRANCH,
       head_sha: scenario === 'dispatch-sha-mismatch' ? 'b'.repeat(40) : implementation });

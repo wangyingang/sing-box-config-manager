@@ -36,47 +36,62 @@ concurrency:
   group: rule-maintenance-${{ github.event_name == 'push' && github.ref_name || inputs.target || 'main' }}
   cancel-in-progress: false
 
+env:
+  RULE_OPERATION: ${{ inputs.operation }}
+  RULE_INPUT_TARGET: ${{ inputs.target }}
+  RULE_UPDATE_ENABLED: ${{ vars.RULE_UPDATE_ENABLED }}
+  RULE_CLEANUP_ENABLED: ${{ vars.RULE_CLEANUP_ENABLED }}
+  RULE_ID: ${{ inputs.id }}
+  RULE_VERSION: ${{ inputs.version }}
+  RULE_DRY_RUN: ${{ inputs.dry_run }}
+
 jobs:
-  operate:
+  plan:
     if: github.event.deleted != true
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    env:
-      RULE_OPERATION: ${{ inputs.operation }}
-      RULE_EVENT_NAME: ${{ github.event_name }}
-      RULE_TARGET: ${{ github.event_name == 'push' && github.ref_name || inputs.target || 'main' }}
-      RULE_CONFIG_BRANCH: ${{ github.event_name == 'push' && github.ref_name || inputs.target || 'main' }}
-      RULE_UPDATE_ENABLED: ${{ vars.RULE_UPDATE_ENABLED }}
-      RULE_CLEANUP_ENABLED: ${{ vars.RULE_CLEANUP_ENABLED }}
-      RULE_ID: ${{ inputs.id }}
-      RULE_VERSION: ${{ inputs.version }}
-      RULE_DRY_RUN: ${{ inputs.dry_run }}
+    timeout-minutes: 5
+    outputs:
+      mode: ${{ steps.policy.outputs.mode }}
+      target: ${{ steps.policy.outputs.target }}
+      needs_native: ${{ steps.policy.outputs.needs_native }}
     steps:
-      - name: Validate execution target
-        shell: bash
-        run: |
-          if [[ "$RULE_TARGET" == main ]]; then
-            [[ "$GITHUB_REF" == refs/heads/main && "$RULE_CONFIG_BRANCH" == main ]]
-          else
-            [[ "$RULE_TARGET" =~ ^acceptance-[a-zA-Z0-9._-]+$ && "$RULE_CONFIG_BRANCH" == "$RULE_TARGET" ]]
-          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-          # Reruns inspect the current configuration branch, never replay event intent.
-          ref: ${{ github.event_name == 'push' && github.ref_name || github.ref }}
-      - uses: pnpm/action-setup@f520eceda224fe1a4aed5a2a27a194379a409996 # v6
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+          ref: ${{ github.sha }}
+      - &node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: 24
-      - name: Install dependencies
+          package-manager-cache: false
+      - id: policy
+        run: node packages/rule-set-pipeline/src/rule-execution-policy.ts
+
+  read_only:
+    needs: plan
+    if: needs.plan.outputs.mode == 'read_only'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env: &execution
+      RULE_TARGET: ${{ needs.plan.outputs.target }}
+      RULE_CONFIG_BRANCH: ${{ needs.plan.outputs.target }}
+      RULE_NEEDS_NATIVE: ${{ needs.plan.outputs.needs_native }}
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          # Reruns inspect the current configuration branch, never replay event intent.
+          ref: ${{ github.ref }}
+      - &pnpm
+        uses: pnpm/action-setup@f520eceda224fe1a4aed5a2a27a194379a409996 # v6
+      - *node
+      - &install
+        name: Install dependencies
         run: pnpm install --frozen-lockfile
-      - name: Install verified sing-box
-        if: >-
-          inputs.operation != 'status' &&
-          (env.RULE_TARGET != 'main' || inputs.dry_run == true ||
-           (inputs.operation != 'cleanup' && env.RULE_UPDATE_ENABLED == 'true') ||
-           ((github.event_name == 'schedule' || inputs.operation == 'cleanup') && env.RULE_CLEANUP_ENABLED == 'true'))
+      - &native
+        name: Install verified sing-box
+        if: needs.plan.outputs.needs_native == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
@@ -101,35 +116,17 @@ jobs:
           tar -xzf "${name}.tar.gz"
           test -x "$RUNNER_TEMP/$name/sing-box"
           printf 'SING_BOX_BINARY=%s/%s/sing-box\n' "$RUNNER_TEMP" "$name" >> "$GITHUB_ENV"
-      - name: Run rule operations
+      - &verify
+        name: Recheck execution policy and record checkout
+        run: node packages/rule-set-pipeline/src/rule-execution-policy.ts
+      - name: Run read-only rule operations
         working-directory: packages/rule-set-pipeline
         env:
-          RULE_RESULT_PATH: ${{ runner.temp }}/rule-result.json
-          RULE_ARTIFACT_TOKEN: ${{ secrets.RULE_ARTIFACT_TOKEN }}
-          RULE_ACCEPTANCE_TOKEN: ${{ secrets.RULE_ACCEPTANCE_TOKEN }}
           GITHUB_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          if [[ "$RULE_TARGET" == main ]]; then
-            export GH_TOKEN="$RULE_ARTIFACT_TOKEN"
-          else
-            export GH_TOKEN="$RULE_ACCEPTANCE_TOKEN"
-            [[ -n "$GH_TOKEN" ]] || { echo 'RULE_ACCEPTANCE_TOKEN is required for isolated Actions runs'; exit 1; }
-          fi
-          unset RULE_ARTIFACT_TOKEN RULE_ACCEPTANCE_TOKEN
-          node --input-type=module <<'NODE'
-          import { execFileSync } from 'node:child_process';
-          import { writeFileSync } from 'node:fs';
-          const env = process.env;
-          writeFileSync(`${env.RUNNER_TEMP}/rule-execution.json`, JSON.stringify({
-            runId: env.GITHUB_RUN_ID, runAttempt: env.GITHUB_RUN_ATTEMPT,
-            eventSha: env.GITHUB_SHA, workflowSha: env.GITHUB_WORKFLOW_SHA,
-            checkoutCommit: execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),
-          }, null, 2) + '\n');
-          NODE
-          trap 'cp "$GITHUB_STEP_SUMMARY" "$RUNNER_TEMP/rule-maintenance-summary.md"' EXIT
-          node --import tsx src/rule-workflow.ts
-      - name: Preserve rule operation results
+          RULE_RESULT_PATH: ${{ runner.temp }}/rule-result.json
+        run: &operate node --import tsx src/rule-workflow.ts
+      - &preserve
+        name: Preserve rule operation results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -141,3 +138,47 @@ jobs:
             ${{ runner.temp }}/rule-execution.json
           retention-days: 14
           if-no-files-found: warn
+
+  production:
+    needs: plan
+    if: needs.plan.outputs.mode == 'production' && github.ref == 'refs/heads/main' && needs.plan.outputs.target == 'main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env: *execution
+    steps:
+      - *checkout
+      - *pnpm
+      - *node
+      - *install
+      - *native
+      - *verify
+      - name: Run production rule operations
+        working-directory: packages/rule-set-pipeline
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.RULE_ARTIFACT_TOKEN }}
+          RULE_RESULT_PATH: ${{ runner.temp }}/rule-result.json
+        run: *operate
+      - *preserve
+
+  acceptance:
+    needs: plan
+    if: needs.plan.outputs.mode == 'acceptance' && startsWith(needs.plan.outputs.target, 'acceptance-')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env: *execution
+    steps:
+      - *checkout
+      - *pnpm
+      - *node
+      - *install
+      - *native
+      - *verify
+      - name: Run acceptance rule operations
+        working-directory: packages/rule-set-pipeline
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.RULE_ACCEPTANCE_TOKEN }}
+          RULE_RESULT_PATH: ${{ runner.temp }}/rule-result.json
+        run: *operate
+      - *preserve

@@ -45,7 +45,9 @@ sync/pin/resume 的 `--dry-run` 检查真实输入和必要的原生验证；cle
 
 ## 环境与远端状态
 
-环境须已配置 GitHub 身份，拥有源码读取与产物仓库所需权限。产物仓库固定为 `wangyingang/sing-box-rule-artifacts`，目标分支须已存在且有初始提交。工具不创建仓库、凭据或目标分支；`cleanup` 仅创建、核验并清理本次维护拥有的临时分支。GitHub 写入使用现有 `gh` 身份；来源读取可使用 `GITHUB_TOKEN` 或 `GH_TOKEN`。
+本地 CLI 和默认 Node 宿主使用现有 `gh` 身份访问 GitHub，来源读取可使用 `GITHUB_TOKEN` 或 `GH_TOKEN`。运行环境应具备源码读取及所选操作需要的产物权限。Actions 按[执行身份与门禁](automation.md#执行身份与门禁)分配凭据。status、预览和被门禁关闭的操作均无需配置产物写凭据。
+
+产物仓库固定为 `wangyingang/sing-box-rule-artifacts`，目标分支须已存在且有初始提交。工具不创建仓库、凭据或目标分支。cleanup 仅创建、核验并清理本次维护拥有的临时分支。中断后如仍有临时引用待删除，恢复时核对原 journal、目标和检查点。无法确认归属时保留引用并报告 pending。
 
 原生构建固定使用 sing-box **1.14.4**、Source Format **4**。可在环境中配置绝对路径 `SING_BOX_BINARY`，也可使用本机 sbvm 已安装的 1.14.4 或 PATH 中的 binary；实际版本与能力仍由原生验证检查。
 

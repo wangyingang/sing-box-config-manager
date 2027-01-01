@@ -93,3 +93,19 @@ test('automation probe rejects checkout code that differs from the expected impl
   assert.match(result.output, /Actual checkout SHA differs/);
   assert.deepEqual(result.state.refs, {});
 });
+
+for (const [scenario, failure] of [
+  ['readonly-mode-mismatch', /Unexpected credential mode/],
+  ['readonly-job-mismatch', /Unexpected active workflow jobs/],
+  ['readonly-head-moved', /Read-only operation moved the artifact head/],
+] as const) {
+  test(`automation probe refuses ${scenario} and removes only its own refs`, async t => {
+    const result = await probe(t, scenario);
+    assert.equal(result.code, 1);
+    assert.match(result.output, failure);
+    assert.equal(result.evidence.readOnlyHeads[0].label, 'status');
+    assert.deepEqual(result.state.refs, {});
+    assert.deepEqual(result.evidence.cleanupErrors, []);
+    assert.deepEqual(result.evidence.before, result.evidence.after);
+  });
+}

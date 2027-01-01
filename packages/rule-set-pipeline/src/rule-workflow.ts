@@ -1,15 +1,10 @@
-import { appendFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { runRulesCli } from './cli.js';
-import { createGitHubRulesContext, type RulesContext } from './rules-context.js';
+import { createActionsRulesContext, createGitHubRulesContext, type RulesContext } from './rules-context.js';
 import { readSchedulePreflight } from './rules-status.js';
-
-export interface RuleWorkflowRequest {
-  target: string;
-  operation: string;
-  id?: string;
-  version?: string;
-  dryRun?: boolean;
-}
+import { verifyExecution, validTarget, workflowArguments, type RuleWorkflowRequest } from './rule-execution-policy.js';
+export type { RuleWorkflowRequest } from './rule-execution-policy.js';
 
 type WorkflowReport = (text: string) => void;
 type WorkflowRunner = (request: RuleWorkflowRequest, report: WorkflowReport, context?: RulesContext) => Promise<number>;
@@ -18,24 +13,6 @@ interface WorkflowResult {
   exitCode: number;
   error?: string;
   results?: { status: string; error?: string }[];
-}
-
-function validTarget(target: string) {
-  if (target !== 'main' && !/^acceptance-[a-zA-Z0-9._-]+$/.test(target)) throw new Error('Invalid workflow target');
-}
-
-function workflowArguments(request: RuleWorkflowRequest) {
-  const { operation, id, version, dryRun } = request;
-  const hasId = id !== undefined && id !== '';
-  const hasVersion = version !== undefined && version !== '';
-  const valid = operation === 'status' ? !hasVersion && !dryRun
-    : operation === 'sync' || operation === 'cleanup' ? !hasId && !hasVersion
-    : operation === 'pin' ? hasId && hasVersion
-    : operation === 'resume' ? hasId && !hasVersion : false;
-  if (!valid || id?.startsWith('-') || version?.startsWith('-')) {
-    throw new Error('Use status [id], sync, pin <id> <version>, resume <id>, or cleanup; unrelated inputs are not accepted');
-  }
-  return [operation, ...hasId ? [id!] : [], ...hasVersion ? [version!] : [], ...dryRun ? ['--dry-run'] : [], '--json'];
 }
 
 /** Actions adapts inputs only. All five operations use the CLI's application services and write gates. */
@@ -111,33 +88,52 @@ export async function runRuleAutomation(request: { event: 'push' | 'schedule'; t
   return sync.exitCode || cleanup.exitCode ? 1 : 0;
 }
 
+/** Mask credentials before serialization, including common URL and HTTP Basic encodings. */
+export function workflowRedactor(...credentials: (string | undefined)[]) {
+  const masks = new Set<string>();
+  for (const token of credentials) {
+    if (!token) continue;
+    masks.add(token);
+    masks.add(encodeURIComponent(token));
+    masks.add(JSON.stringify(token).slice(1, -1));
+    for (const value of [token, 'x-access-token:' + token, token + ':']) {
+      masks.add(Buffer.from(value).toString('base64'));
+      masks.add(Buffer.from(value).toString('base64url'));
+    }
+  }
+  const ordered = [...masks].sort((a, b) => b.length - a.length);
+  return (text: string) => ordered.reduce((value, token) => value.replaceAll(token, '[redacted]'), text)
+    .replace(/(authorization:\s*(?:bearer|basic|token)\s+)[^\s"']+/gi, '$1[redacted]');
+}
+
 async function main() {
   const env = process.env;
   const summary = env.GITHUB_STEP_SUMMARY;
   if (!summary) throw new Error('Missing GITHUB_STEP_SUMMARY');
-  const credentials = [env.GH_TOKEN, env.GITHUB_TOKEN].filter((value): value is string => Boolean(value));
-  const redact = (text: string) => credentials.reduce((value, token) => value.replaceAll(token, '[redacted]'), text);
+  const redact = workflowRedactor(env.GH_TOKEN, env.GITHUB_TOKEN);
   const results: unknown[] = [];
   const report = (value: string) => {
-    const safe = redact(value);
+    const safe = JSON.stringify(JSON.parse(value), (_, item) => typeof item === 'string' ? redact(item) : item);
     results.push(JSON.parse(safe));
-    appendFileSync(summary, `\`\`\`json\n${safe.replaceAll('`', '\\u0060')}\n\`\`\`\n`);
+    appendFileSync(summary, `\`\`\`json\n${safe.replaceAll('\`', '\\u0060')}\n\`\`\`\n`);
   };
-  const event = env.RULE_EVENT_NAME ?? 'workflow_dispatch';
-  const target = env.RULE_TARGET ?? 'main';
+  const event = env.GITHUB_EVENT_NAME;
+  const target = env.RULE_TARGET;
   let exitCode = 1;
   try {
+    const { mode, request } = verifyExecution(env);
+    const context = await createActionsRulesContext(mode);
     if (event === 'push' || event === 'schedule') {
-      exitCode = await runRuleAutomation({ event, target }, report);
-    } else if (event === 'workflow_dispatch') {
-      exitCode = await runRuleWorkflow({ target, operation: env.RULE_OPERATION ?? '',
-        id: env.RULE_ID, version: env.RULE_VERSION, dryRun: env.RULE_DRY_RUN === 'true' }, report);
-    } else throw new Error(`Unsupported workflow event: ${event}`);
+      exitCode = await runRuleAutomation({ event, target: request.target }, report, context);
+    } else {
+      exitCode = await runRuleWorkflow(request, report, context);
+    }
   } catch (error) {
     report(JSON.stringify({ status: 'failed', exitCode: 1, error: error instanceof Error ? error.message : String(error) }));
   } finally {
     appendFileSync(summary, `\nOverall result: ${exitCode === 0 ? 'success (see each operation for disabled/unchanged)' : 'failed; completed changes remain in effect'}\n`);
-    if (env.RULE_RESULT_PATH) writeFileSync(env.RULE_RESULT_PATH, redact(JSON.stringify({ event, target, exitCode, results }, null, 2)) + '\n');
+    if (env.RULE_RESULT_PATH) writeFileSync(env.RULE_RESULT_PATH, JSON.stringify({ event, target, exitCode, results }, null, 2) + '\n');
+    if (env.RUNNER_TEMP) copyFileSync(summary, join(env.RUNNER_TEMP, 'rule-maintenance-summary.md'));
     process.exitCode = exitCode;
   }
 }
