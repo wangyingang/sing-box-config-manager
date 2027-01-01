@@ -30,7 +30,7 @@ test('只复用 SHA 固定内容；并发合并读取、失败可重读、调用
 test('每次确认配置均重读分支，只有同修订的配置正文复用', async () => {
   let revision = 'a'.repeat(40), heads = 0, contents = 0;
   const request = cacheImmutableGitReads(async args => {
-    if (args[1].endsWith('/commits/main')) { heads++; return { sha: revision }; }
+    if (args[1].endsWith('/git/ref/heads/main')) { heads++; return { ref: 'refs/heads/main', object: { sha: revision } }; }
     contents++; assert.ok(args[1].endsWith(`?ref=${revision}`));
     return { encoding: 'base64', content: Buffer.from(revision).toString('base64') };
   });

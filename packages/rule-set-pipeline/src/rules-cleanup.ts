@@ -70,10 +70,17 @@ async function switchedRun(session: RulesSession) {
   const state = await snapshot.read(RULE_STATE_PATH);
   const journal = state && parseRulesJournal(state);
   const run = journal?.cleanupRun;
-  if (!journal || !run || journal.id !== session.journal.id || journal.generation !== session.journal.generation
+  if (!journal || !run || journal.targetBranch !== session.loaded.context.targetBranch
+    || journal.id !== session.journal.id || journal.generation !== session.journal.generation
     || run.id !== marker.maintenanceId || run.phase !== 'prepared' || !run.baseline
     || snapshot.parent !== run.preparedFrom) throw new Error('RULE_CLEANUP_PENDING: old journal cannot establish the switched plan');
   return { run, original: { ...session, snapshot, journal } };
+}
+
+function recoveryRefs(original: RulesSession, run: CleanupRun) {
+  const stages = Object.values(run.baseline!.stages).map(stage => [branchRef(stage.ref), stage.head]);
+  const backups = switchChanges(original, run).filter(change => !change.before).map(change => [change.ref, change.after!]);
+  return Object.fromEntries([...stages, ...backups]);
 }
 
 /** One public command resumes its remote plan through preparation, switching and retirement. */
@@ -194,8 +201,7 @@ export async function cleanupRuleHistory(request: RulesRequest = {}): Promise<Ru
       session = await checkpoint(session, { ...session.journal, cleanupCheckpoint: {
         id: run.id, stableHead: stages.stable.head, plan,
         verifiedAt: (session.loaded.context.now?.() ?? new Date()).toISOString(),
-        refs: Object.fromEntries([...Object.values(stages).map(stage => [branchRef(stage.ref), stage.head]),
-          ...changes.filter(change => !change.before).map(change => [change.ref, change.after!])]),
+        refs: recoveryRefs(original, run),
       } }, stages.stable.head);
     }
     phase = 'cleanup';
@@ -210,6 +216,16 @@ export async function cleanupRuleHistory(request: RulesRequest = {}): Promise<Ru
     const before = await list(); await assertLive(before);
     const owned = Object.entries(completed.refs).filter(([ref, head]) => before.get(ref) === head)
       .map(([ref, before]) => ({ ref, before }));
+    // Recovery refs share a namespace across targets. A copied checkpoint alone
+    // cannot authorize deletion. An already-completed atomic deletion needs no old history.
+    if (!run && owned.length) {
+      const prior = await switchedRun(session);
+      if (prior.run.id !== completed.id || prior.run.baseline!.stages.journal.head !== session.snapshot.parent
+        || !isDeepStrictEqual(completed.refs, recoveryRefs(prior.original, prior.run))) {
+        throw new Error('RULE_CLEANUP_PENDING: recovery references do not belong to this checkpoint');
+      }
+      await assertLive(await list());
+    }
     let failure: unknown;
     try { await refs.update(owned); } catch (error) { failure = error; }
     const after = await list(); await assertLive(after);

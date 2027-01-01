@@ -198,8 +198,8 @@ test('Actions entry writes the schedule preflight failure to the summary and JSO
   await writeFile(response, JSON.stringify({ encoding: 'base64', content: Buffer.from(configuration.content).toString('base64') }));
   await writeFile(join(directory, 'gh'), `#!/bin/sh
 case "$2" in
-  repos/wangyingang/sing-box-config-manager/commits/main) printf '%s' '{"sha":"${configuration.revision}"}' ;;
-  repos/wangyingang/sing-box-config-manager/contents/*) cat "$RULE_TEST_CONFIGURATION" ;;
+  repos/wangyingang/sing-box-config-manager/git/ref/heads/main) printf '%s' '{"ref":"refs/heads/main","object":{"sha":"${configuration.revision}"}}' ;;
+  repos/wangyingang/sing-box-config-manager/contents/*) cat "${response}" ;;
   repos/wangyingang/sing-box-rule-artifacts) printf '%s' '{"private":false}' ;;
   repos/wangyingang/sing-box-rule-artifacts/git/ref/heads/candidates) echo 'journal is unreadable' >&2; exit 1 ;;
   *) echo "unexpected gh request: $2" >&2; exit 1 ;;
@@ -208,9 +208,9 @@ esac
   const summaryPath = join(directory, 'summary.md'), resultPath = join(directory, 'result.json');
   const execute = promisify(execFile);
   await assert.rejects(execute(process.execPath, ['--import', 'tsx', 'src/rule-workflow.ts'], {
-    env: { ...process.env, PATH: `${directory}:${process.env.PATH}`, RULE_TEST_CONFIGURATION: response,
-      RULE_EVENT_NAME: 'schedule', RULE_TARGET: 'main', RULE_CONFIG_BRANCH: 'main', RULE_UPDATE_ENABLED: 'true', RULE_CLEANUP_ENABLED: 'false',
-      RULE_RESULT_PATH: resultPath, GITHUB_STEP_SUMMARY: summaryPath, SING_BOX_BINARY: undefined, GH_TOKEN: undefined, GITHUB_TOKEN: undefined },
+    env: { ...process.env, PATH: `${directory}:${process.env.PATH}`, GITHUB_REF: 'refs/heads/main',
+      GITHUB_EVENT_NAME: 'schedule', GITHUB_JOB: 'production', RULE_NEEDS_NATIVE: 'true', RUNNER_TEMP: directory, RULE_TARGET: 'main', RULE_CONFIG_BRANCH: 'main', RULE_UPDATE_ENABLED: 'true', RULE_CLEANUP_ENABLED: 'false',
+      RULE_RESULT_PATH: resultPath, GITHUB_STEP_SUMMARY: summaryPath, SING_BOX_BINARY: undefined, GH_TOKEN: 'fake-write', GITHUB_TOKEN: 'fake-read' },
   }), { code: 1 });
   const result = JSON.parse(await readFile(resultPath, 'utf8'));
   assert.equal(result.event, 'schedule');
@@ -218,7 +218,7 @@ esac
   assert.deepEqual(result.results.map((row: { operation: string }) => row.operation), ['schedule-preflight']);
   assert.equal(result.results[0].status, 'failed');
   assert.equal(result.results[0].configurationRevision, configuration.revision);
-  assert.match(result.results[0].error, /journal is unreadable/);
+  assert.match(result.results[0].error, /GET repos\/wangyingang\/sing-box-rule-artifacts\/git\/ref\/heads\/candidates/);
   assert.equal(result.results[0].verified, undefined);
   const summary = await readFile(summaryPath, 'utf8');
   const report = summary.split('```json\n')[1].split('\n```')[0];

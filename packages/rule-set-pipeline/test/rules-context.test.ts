@@ -65,7 +65,7 @@ test('configuration reads resolve the current branch head on every request, neve
   let revision = 'a'.repeat(40);
   const request = async (args: string[]) => {
     const path = args[1]; calls.push(path);
-    return path.endsWith('/commits/acceptance-test') ? { sha: revision }
+    return path.endsWith('/git/ref/heads/acceptance-test') ? { ref: 'refs/heads/acceptance-test', object: { sha: revision } }
       : { encoding: 'base64', content: Buffer.from(`configuration-${revision}`).toString('base64') };
   };
   const first = await readCurrentRulesConfiguration(request, 'acceptance-test');
@@ -76,6 +76,9 @@ test('configuration reads resolve the current branch head on every request, neve
   assert.match(second.origin, /@acceptance-test$/);
   assert.ok(calls[3].endsWith(`?ref=${revision}`));
   await assert.rejects(readCurrentRulesConfiguration(request, 'untrusted'), /Invalid/);
+  await assert.rejects(readCurrentRulesConfiguration(async () => ({
+    ref: 'refs/tags/main', object: { sha: revision },
+  })), /Cannot establish/);
 });
 
 test('trusted environment rejects test configuration for production and derives two closed gates', async () => {
@@ -112,7 +115,7 @@ test('source configuration uses the workflow token without replacing the artifac
 const path = process.argv[3];
 if (path === 'artifact-probe') console.log(JSON.stringify({ credential: process.env.GH_TOKEN }));
 else if (process.env.GH_TOKEN !== 'test-source-token') process.exit(1);
-else if (path.endsWith('/commits/main')) console.log(JSON.stringify({sha:'a'.repeat(40)}));
+else if (path.endsWith('/git/ref/heads/main')) console.log(JSON.stringify({ref:'refs/heads/main',object:{sha:'a'.repeat(40)}}));
 else console.log(JSON.stringify({encoding:'base64', content:Buffer.from('current-source').toString('base64')}));
 `, { mode: 0o700 });
     process.env.PATH = directory + delimiter + (process.env.PATH ?? '');

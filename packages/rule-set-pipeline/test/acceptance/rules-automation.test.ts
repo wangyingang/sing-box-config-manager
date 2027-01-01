@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
-import { promisify } from 'node:util';
+import { isDeepStrictEqual, promisify } from 'node:util';
 import test from 'node:test';
 import { parseBuildConfiguration } from '../../src/configuration.js';
 import { fixtureConfigurationYaml, formalConfiguration, type FixtureConfiguration } from '../fixtures/formal-configuration.js';
@@ -18,7 +18,10 @@ const workflow = 'rule-maintenance.yml';
 type Run = { id: number; event: string; head_sha: string; head_branch: string; display_title: string;
   status: string; conclusion: string | null; run_attempt: number; html_url: string };
 type Report = { event: string; target: string; exitCode: number; results: RulesResult[] };
-type Execution = { runId: string; runAttempt: string; eventSha: string; workflowSha: string; checkoutCommit: string };
+type Mode = 'acceptance' | 'read_only';
+type Execution = { runId: string; runAttempt: string; eventSha: string; workflowSha: string; checkoutCommit: string;
+  executionMode: Mode; selectionReason: string };
+type Job = { name: string; conclusion: string };
 
 /** Opt-in: all writes are confined to two identically named disposable refs. */
 test('GitHub 自动生命周期：真实配置 push、五操作共享语义、失败与旧事件当前配置', {
@@ -40,7 +43,8 @@ test('GitHub 自动生命周期：真实配置 push、五操作共享语义、�
   const target = `acceptance-automation-${randomUUID()}`;
   const ownedRefs = new Set<string>();
   const runs = new Map<number, Run>();
-  const observations: { label: string; run: Run; report: Report; execution: Execution }[] = [];
+  const observations: { label: string; run: Run; report: Report; execution: Execution; jobs: Job[] }[] = [];
+  const readOnlyHeads: { label: string; before: string; after: string }[] = [];
   const configurations: { label: string; commit: string; content: string }[] = [];
   const failures: string[] = [];
   const removedRefs: string[] = [];
@@ -63,16 +67,27 @@ test('GitHub 自动生命周期：真实配置 push、五操作共享语义、�
   const head = async (repository: string, branch: string) => (await request(repository, `git/ref/heads/${branch}`)).object.sha as string;
   const checkImplementation = async () => assert.equal(await head(sourceRepository, implementationBranch), implementation,
     'Reviewed implementation branch moved; do not accept a new head automatically');
+  const productionGates = async () => {
+    const gates: { name: string; value: string }[] = [];
+    for (let page = 1; ; page++) {
+      const { variables } = await request(sourceRepository, `actions/variables?per_page=100&page=${page}`);
+      for (const { name, value } of variables) {
+        if (name === 'RULE_UPDATE_ENABLED' || name === 'RULE_CLEANUP_ENABLED') gates.push({ name, value });
+      }
+      if (variables.length < 100) return gates.sort((a, b) => a.name.localeCompare(b.name));
+    }
+  };
   const production = async () => ({
     sourceMain: await head(sourceRepository, 'main'), main: await head(ARTIFACT_REPOSITORY, 'main'),
     candidates: await head(ARTIFACT_REPOSITORY, 'candidates'),
-    variables: await request(sourceRepository, 'actions/variables'),
+    variables: await productionGates(),
   });
   const before = await production();
+  let scenariosPassed = false;
   let passed = false;
   const evidence = async (extra: Record<string, unknown> = {}) => writeFile(`${directory}/evidence.json`, JSON.stringify({
-    target, implementation, implementationBranch, sourceIdentity, before, configurations, observations, runs: [...runs.values()], failures, removedRefs,
-    passed, at: new Date().toISOString(), ...extra,
+    target, implementation, implementationBranch, sourceIdentity, before, configurations, observations, readOnlyHeads, runs: [...runs.values()], failures, removedRefs,
+    scenariosPassed, passed, at: new Date().toISOString(), ...extra,
   }, null, 2) + '\n');
   await evidence();
   t.after(async () => {
@@ -112,6 +127,7 @@ test('GitHub 自动生命周期：真实配置 push、五操作共享语义、�
         remaining.push(...refs.filter((ref: { ref: string }) => ref.ref === `refs/heads/${target}`));
       } catch (error) { cleanupErrors.push(String(error)); }
     }
+    passed = scenariosPassed && !cleanupErrors.length && !remaining.length && isDeepStrictEqual(after, before);
     await evidence({ after, remaining, cleanupErrors });
     assert.deepEqual(cleanupErrors, []);
     assert.deepEqual(after, before, 'Production refs and variables must remain unchanged');
@@ -134,23 +150,34 @@ test('GitHub 自动生命周期：真实配置 push、五操作共享语义、�
     throw new Error(`Timed out waiting for ${label}`);
   };
   const listRuns = async (): Promise<Run[]> => (await request(sourceRepository, `actions/workflows/${workflow}/runs?per_page=100`)).workflow_runs;
-  const readReport = async (run: Run, label: string, conclusion: 'success' | 'failure', checkoutCommit: string) => {
+  const readReport = async (run: Run, label: string, conclusion: 'success' | 'failure', checkoutCommit: string, mode: Mode = 'acceptance') => {
     const path = `${directory}/${label}`;
     await mkdir(path, { recursive: true });
     await promisify(execFile)('gh', ['run', 'download', String(run.id), '--repo', sourceRepository,
       '--name', 'rule-maintenance-result', '--dir', path], { timeout: 120_000 });
     const report: Report = JSON.parse(await readFile(`${path}/rule-result.json`, 'utf8'));
     const execution: Execution = JSON.parse(await readFile(`${path}/rule-execution.json`, 'utf8'));
-    observations.push({ label, run, report, execution }); await evidence();
+    // Verify the actual attempt independently of the mode recorded by the application.
+    const attempt = await request(sourceRepository, `actions/runs/${run.id}/attempts/${run.run_attempt}/jobs`);
+    const jobs: Job[] = attempt.jobs.map(({ name, conclusion }: Job) => ({ name, conclusion }));
+    observations.push({ label, run, report, execution, jobs }); await evidence();
     assert.equal(execution.runId, String(run.id), 'Execution artifact belongs to another run');
     assert.equal(execution.runAttempt, String(run.run_attempt), 'Execution artifact belongs to another attempt');
     assert.equal(execution.eventSha, run.head_sha, 'Execution event SHA differs');
     assert.equal(execution.workflowSha, run.head_sha, 'Actual workflow SHA differs from the pinned execution');
     assert.equal(execution.checkoutCommit, checkoutCommit, 'Actual checkout SHA differs from the expected code');
+    assert.equal(execution.executionMode, mode, 'Unexpected credential mode');
+    assert.ok(execution.selectionReason?.trim(), 'Missing credential selection reason');
+    assert.deepEqual(jobs.filter(job => job.conclusion !== 'skipped').map(job => job.name).sort(),
+      [mode, 'plan'].sort(), 'Unexpected active workflow jobs');
+    assert.equal(jobs.find(job => job.name === 'plan')?.conclusion, 'success');
+    assert.equal(jobs.find(job => job.name === mode)?.conclusion, conclusion);
     assert.equal(run.conclusion, conclusion, JSON.stringify(report));
     assert.equal(report.target, target);
     assert.equal(report.exitCode, conclusion === 'success' ? 0 : 1);
-    assert.ok(report.results.length);
+    assert.equal(report.results.length, 1);
+    assert.equal(report.results[0].target.branch, target);
+    assert.equal(report.results[0].configurationOrigin, `${sourceRepository}@${target}`);
     console.log(`${label}: ${run.event} ${run.html_url} ${run.conclusion}`);
     return report;
   };
@@ -174,21 +201,29 @@ test('GitHub 自动生命周期：真实配置 push、五操作共享语义、�
       && run.head_branch === target), label, commit);
     const report = await readReport(run, label, conclusion, commit);
     assert.equal(report.event, 'push');
-    assert.equal(report.results.length, 1);
     assert.equal(report.results[0].operation, 'sync');
     assert.equal(report.results[0].configurationRevision, commit);
     return { run, report, result: report.results[0] };
   };
   const dispatch = async (label: string, operation: string, inputs: Record<string, string> = {}) => {
     await checkImplementation();
+    const readOnly = operation === 'status' || inputs.dry_run === 'true';
+    const previousHead = readOnly ? await head(ARTIFACT_REPOSITORY, target) : undefined;
     const previous = new Set((await listRuns()).map(run => run.id));
     await request(sourceRepository, `actions/workflows/${workflow}/dispatches`,
       { ref: implementationBranch, inputs: { operation, target, ...inputs } });
     const run = await waitRun(async () => (await listRuns()).find(run => !previous.has(run.id)
       && run.event === 'workflow_dispatch' && run.head_branch === implementationBranch && run.display_title.includes(target)), label, implementation);
-    const report = await readReport(run, label, 'success', implementation);
+    if (previousHead !== undefined) {
+      const after = await head(ARTIFACT_REPOSITORY, target);
+      readOnlyHeads.push({ label, before: previousHead, after }); await evidence();
+      assert.equal(after, previousHead, 'Read-only operation moved the artifact head');
+    }
+    const report = await readReport(run, label, 'success', implementation, readOnly ? 'read_only' : 'acceptance');
     assert.equal(report.event, 'workflow_dispatch');
     assert.equal(report.results[0].operation, operation);
+    assert.equal(report.results[0].status, 'success');
+    assert.equal(report.results[0].dryRun, inputs.dry_run === 'true');
     assert.equal(report.results[0].configurationRevision, sourceHead);
     return report.results[0];
   };
@@ -214,6 +249,17 @@ test('GitHub 自动生命周期：真实配置 push、五操作共享语义、�
     assert.deepEqual(initial.result.results.map(result => result.status), ['delivered', 'delivered', 'delivered']);
     const fixedVersion = initial.result.results.find(result => result.id === 'fixed')!.current!.versionId!;
     const previousChanging = initial.result.results.find(result => result.id === 'changing')!.current!.versionId;
+    const status = await dispatch('status', 'status');
+    const baselineIds = ['changing', 'deleting', 'fixed'];
+    assert.deepEqual(status.results.map(row => row.id).sort(), baselineIds);
+    assert.ok(status.results.every(row => row.current && row.verified?.includes('candidate-git-eligibility')));
+    const sync = await dispatch('sync-preview', 'sync', { dry_run: 'true' });
+    assert.deepEqual(sync.results.map(row => row.id).sort(), baselineIds);
+    assert.ok(sync.results.every(row => row.verified?.includes('native')));
+    const pin = await dispatch('pin-preview', 'pin', { id: 'fixed', version: fixedVersion, dry_run: 'true' });
+    assert.equal(pin.results[0].status, 'planned');
+    assert.equal(pin.results[0].candidate?.versionId, fixedVersion);
+    assert.ok(pin.results[0].verified?.includes('native'));
     const pinned = await dispatch('pin-fixed', 'pin', { id: 'fixed', version: fixedVersion });
     assert.equal(pinned.results[0].control?.mode, 'pinned');
     configuration = { ...configuration, sources: { changing: source('next'), fixed: source('fixed'), added: source('added') },
@@ -226,10 +272,11 @@ test('GitHub 自动生命周期：真实配置 push、五操作共享语义、�
     assert.equal(byId.get('added')?.status, 'delivered');
     assert.equal(byId.get('fixed')?.status, 'pinned-skipped');
     assert.equal(byId.get('fixed')?.current?.versionId, fixedVersion);
-    const beforePreview = await head(ARTIFACT_REPOSITORY, target);
+    const cleanup = await dispatch('cleanup-preview', 'cleanup', { dry_run: 'true' });
+    assert.equal(cleanup.cleanup?.phase, 'preview', 'Mixed push deleted a rule with retained history');
     const preview = await dispatch('resume-preview', 'resume', { id: 'fixed', dry_run: 'true' });
-    assert.equal(preview.dryRun, true);
-    assert.equal(await head(ARTIFACT_REPOSITORY, target), beforePreview);
+    assert.equal(preview.results[0].status, 'planned');
+    assert.ok(preview.results[0].verified?.includes('native'));
     const resumed = await dispatch('resume-fixed', 'resume', { id: 'fixed' });
     assert.equal(resumed.results[0].control?.mode, 'auto');
     assert.notEqual(resumed.results[0].current?.versionId, fixedVersion);
@@ -251,7 +298,7 @@ test('GitHub 自动生命周期：真实配置 push、五操作共享语义、�
     assert.equal(latest.results[0].results.find(result => result.id === 'changing')?.status, 'failed');
     assert.equal(latest.results[0].results.find(result => result.id === 'added')?.current?.versionId, successful.current?.versionId);
     assert.ok(!latest.results[0].results.some(result => result.id === 'deleting' && result.status === 'delivered'));
-    passed = true;
+    scenariosPassed = true;
   } catch (error) {
     failures.push(error instanceof Error ? error.message : String(error)); await evidence(); throw error;
   }

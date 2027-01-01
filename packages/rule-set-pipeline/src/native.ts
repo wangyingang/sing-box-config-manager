@@ -3,10 +3,14 @@ import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { promisify, stripVTControlCharacters } from 'node:util';
+import { toolEnvironment } from './process-environment.js';
 import { sha256 } from './release.js';
 import { normalizeBuildRules, projectTerms, renderRuleJson, renderRules, USAGES, type BuildRule, type BuildTerm, type Usage } from './projection.js';
 
-const exec = promisify(execFile);
+const execute = promisify(execFile);
+function exec(path: string, args: string[], cwd?: string) {
+  return execute(path, args, { cwd, timeout: 30_000, maxBuffer: 8 * 1024 * 1024, env: toolEnvironment() });
+}
 export interface NativeTool { path: string; version: '1.14.4'; identity: string; sha256: string }
 export interface NativeStep { args: string[]; stdout: string; stderr: string }
 export const NATIVE_VALIDATION_POLICY = 'native-compile-load-v1';
@@ -36,7 +40,7 @@ export async function inspectBinary(binary: string): Promise<NativeTool> {
   if (!isAbsolute(binary)) throw new NativeBuildError('An explicit absolute sing-box 1.14.4 binary path is required');
   try {
     const path = await realpath(binary);
-    const { stdout } = await exec(path, ['version'], { timeout: 30_000 });
+    const { stdout } = await exec(path, ['version']);
     if (!/^sing-box version 1\.14\.4\r?\n/.test(stdout)) throw new Error(`Expected sing-box 1.14.4, got ${stdout.trim()}`);
     return { path, version: '1.14.4', identity: stdout.trim(), sha256: sha256(await readFile(path)) };
   } catch (error) { throw new NativeBuildError(`Binary validation failed: ${error instanceof Error ? error.message : error}`); }
@@ -60,8 +64,7 @@ export async function decompileRuleBinary(bytes: Uint8Array, binary: string) {
   const directory = await mkdtemp(join(tmpdir(), 'rule-native-decode-'));
   try {
     await writeFile(join(directory, 'input.srs'), bytes);
-    await exec(tool.path, ['rule-set', 'decompile', 'input.srs', '-o', 'decoded.json'],
-      { cwd: directory, timeout: 30_000, maxBuffer: 8 * 1024 * 1024 });
+    await exec(tool.path, ['rule-set', 'decompile', 'input.srs', '-o', 'decoded.json'], directory);
     if (sha256(await readFile(tool.path)) !== tool.sha256) throw new NativeBuildError('Binary changed during decompilation');
     return await readFile(join(directory, 'decoded.json'), 'utf8');
   } finally { await rm(directory, { recursive: true, force: true }); }
@@ -90,8 +93,7 @@ export async function invalidNativeSourceRules(rules: readonly BuildRule[], bina
       if (!group.length) continue;
       await writeFile(path, renderRules(group.map(entry => entry.rule)));
       try {
-        await exec(tool.path, ['rule-set', 'match', path, 'native-validation.invalid', '--format', 'source'],
-          { timeout: 30_000, maxBuffer: 8 * 1024 * 1024 });
+        await exec(tool.path, ['rule-set', 'match', path, 'native-validation.invalid', '--format', 'source']);
       } catch (error) {
         const failure = error as { code?: unknown; stderr?: string };
         const stderr = stripVTControlCharacters(failure.stderr ?? '').trim();
@@ -162,7 +164,7 @@ async function buildWithTool(layout: NativeLayout, tool: NativeTool, buildId: st
   const steps: NativeStep[] = [];
   const run = async (args: string[]) => {
     try {
-      const { stdout, stderr } = await exec(tool.path, args, { cwd: directory, timeout: 30_000, maxBuffer: 8 * 1024 * 1024 });
+      const { stdout, stderr } = await exec(tool.path, args, directory);
       steps.push({ args, stdout, stderr });
     } catch (error) {
       const failure = error as { stdout?: string; stderr?: string; message: string };

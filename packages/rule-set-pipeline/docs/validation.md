@@ -59,7 +59,11 @@ RULE_AUTOMATION_EVIDENCE=/absolute/path/to/new-automation-evidence \
 pnpm --dir packages/rule-set-pipeline test:acceptance:automation
 ```
 
-该入口要求本机 `gh` 登录可创建源码和产物仓库的隔离分支、触发/读取 Actions；远端继续要求独立 `RULE_ACCEPTANCE_TOKEN`，工作流自行安装并校验真实 sing-box。只创建随机 `acceptance-automation-*` 源码配置分支和同名产物目标。探针在运行前、后续 push/dispatch、运行轮询及旧事件重跑前核对受审查分支 head，不会自动接受新 head；实际事件、工作流 SHA 或 checkout 提交不符立即失败。重跑保持旧事件/工作流身份，但必须 checkout 当前隔离配置分支并读取当前配置。
+该入口要求本机 `gh` 登录可创建和删除两个仓库的隔离分支、触发及读取 Actions。只创建随机 `acceptance-automation-*` 源码配置分支和同名产物目标。真实隔离写入需要独立 `RULE_ACCEPTANCE_TOKEN`，只读操作不使用它。工作流按需安装并校验真实 sing-box。
+
+探针在运行前、后续 push/dispatch、运行轮询及旧事件重跑前核对受审查分支 head，不会自动接受新 head。逐次核对事件、工作流和 checkout 提交及实际执行的 Job。status 和四种预览必须进入 `read_only` 且产物 head 不动，实际写入只进 `acceptance`。重跑保持旧事件和工作流身份，但必须检出当前隔离配置分支并读取当前配置。部分失败及旧事件重跑预期显示失败，探针还会检查已完成交付和失败项。仅在业务断言、生产状态比对和临时资源清理均成功后，证据中的 `passed` 才为 true。
+
+常规测试使用合成凭据验证生产路由、缺失凭据拒绝、子进程环境和输出脱敏。真实隔离运行不打开生产门禁。复核公开读取能力时，使用没有产物写凭据的 runner，分别核对源码分支、产物 ref、commit、tree、blob、路径历史、Raw、匿名 Git 及上游请求，并检查完整 status 和四种预览的结果与限额。
 
 证据目录保存本地探针源码身份、受审查 branch/SHA、每次配置内容与 commit、运行及 attempt、实际工作流/checkout SHA、摘要与业务结果、生产 refs/Actions variables 前后对照及隔离清理结果。门禁未打开时跳过，不能作为验收通过。默认 CI 与完整本地验证不会启用此远端写入入口；本地拒绝测试使用外部 `gh` 故障模拟，不能代替真实 push/dispatch，也不能把手工通过表述为 schedule 已观察或邮件已实收。当前覆盖、旧 suite 退役及实际执行证据见 [#100 记录](../../../docs/verification/issue-100.md)。
 

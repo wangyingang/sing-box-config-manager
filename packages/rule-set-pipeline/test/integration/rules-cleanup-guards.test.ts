@@ -151,7 +151,23 @@ for (const target of ['acceptance-cleanup-guards', 'main']) {
     }
     env.beforeRefs(); fault = 'checkpoint';
     assert.notEqual((await cleanupRuleHistory(input)).status, 'success'); offline = false;
-    assert.ok((await env.journal()).cleanupCheckpoint);
+    const completedPlan = (await env.journal()).cleanupCheckpoint!;
+    assert.ok(completedPlan);
+    const old = `maintenance-${completedPlan.id}-old-journal`;
+    const writes = env.refWrites.length;
+    repository.snapshot = async ref => {
+      const current = await snapshot(ref);
+      if (ref !== old) return current;
+      return { ...current, async read(path) {
+        const bytes = await current.read(path);
+        if (path !== RULE_STATE_PATH || !bytes) return bytes;
+        return encodeRecord({ ...JSON.parse(bytes.toString()), targetBranch: 'acceptance-other' });
+      } };
+    };
+    const crossed = await cleanupRuleHistory(input);
+    assert.equal(crossed.status, 'pending');
+    assert.equal(env.refWrites.length, writes, 'A foreign old journal cannot authorize ref deletion');
+    repository.snapshot = snapshot;
     env.failDownload(() => { throw new Error('Checkpoint must avoid repeated readback'); });
     env.beforeRefs(changes => { if (changes.every(change => !change.after)) throw new Error('Temporary ref deletion interrupted'); });
     const interrupted = await cleanupRuleHistory(input);

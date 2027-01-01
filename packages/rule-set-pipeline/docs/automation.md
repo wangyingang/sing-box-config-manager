@@ -27,7 +27,24 @@
 | `resume <id> [--dry-run]` | `resumeRuleUpdates({ id, dryRun? })` | operation=resume，必填 id，可选 dry_run；不接受 version |
 | `cleanup [--dry-run]` | `cleanupRuleHistory({ dryRun? })` | operation=cleanup，可选 dry_run；不接受 id/version |
 
-手工运行的 target 为 main 时，工作流运行分支也必须是 main；从开发分支运行只能选择隔离目标。手工工作流不接受内部维护阶段、证据 URL、expected-head、binary 或状态目录。Actions 对 main 使用仓库 Secret `RULE_ARTIFACT_TOKEN`；对 acceptance-* 只使用独立 Secret `RULE_ACCEPTANCE_TOKEN`，缺少时失败，不回落到生产凭据。源码配置与上游来源读取使用工作流自身 `GITHUB_TOKEN`；Actions variables `RULE_UPDATE_ENABLED` 和 `RULE_CLEANUP_ENABLED` 继续分别控制生产写入。工作流按目标串行排队，业务服务仍检查配置修订、head 与 generation；排队不能代替这些检查。
+## 执行身份与门禁
+
+手工运行的 target 为 main 时，工作流运行分支也必须是 main。从开发分支运行只能选择已准备好同名配置和产物分支的隔离目标。手工工作流不接受内部维护阶段、证据 URL、expected-head、binary 或状态目录。
+
+`plan` 在事件提交上校验目标、操作和参数，合法请求只启动以下一个执行 Job。执行 Job 检出当前分支，注入写凭据前再次核对原始事件、目标、配置分支和门禁。校验不通过即停止。按目标排队的 concurrency 与业务服务的配置修订、head 和 generation 检查继续生效。
+
+| 请求 | Job | 业务步骤的产物写凭据 |
+|---|---|---|
+| 任意目标的 status、四种 dry-run | `read_only` | 无 |
+| main 对应写入门禁关闭，或两个门禁均关闭的 schedule | `read_only` | 无，保留 disabled 结果 |
+| main 对应写入门禁开启，或至少一个门禁开启的 schedule | `production` | `RULE_ARTIFACT_TOKEN` |
+| acceptance-* 的实际写操作 | `acceptance` | `RULE_ACCEPTANCE_TOKEN` |
+
+main 的 sync（含配置 push）、pin、resume 使用 `RULE_UPDATE_ENABLED`，cleanup 使用 `RULE_CLEANUP_ENABLED`。只有小写 `true` 开启。schedule 在同一个 Job 内按各自门禁恢复和执行，未恢复的 pending 仍会导致失败。
+
+源码配置、GitHub 上游及公开产物 API 使用工作流自身的 `GITHUB_TOKEN`（`contents: read`）。公开 Raw、Git 查询和拉取使用匿名 HTTPS。只有产物 API 写请求及维护推送使用所选写凭据。缺失、失效或限流时报告错误，不换用其他身份。sing-box 子进程不接收 GitHub 凭据。Job 分工限制本工作流中的凭据传递，不能限制有权修改工作流的人另行引用仓库 Secret。
+
+从 `rule-maintenance-result` 中的 `rule-execution.json` 核对 `executionMode`、`selectionReason` 以及事件、工作流和实际 checkout 的提交。输入校验或安装提前失败时，先检查失败步骤日志。跨版本重跑若旧工作流未传入新版执行身份，校验会拒绝执行。此时核对最新配置和授权后，使用当前工作流重新发起对应操作。
 
 隔离验收的最小凭据设置：在源码仓库 `wangyingang/sing-box-config-manager` 的 **Settings → Secrets and variables → Actions → Repository secrets** 中保存 `RULE_ACCEPTANCE_TOKEN`。使用独立的 Fine-grained PAT，仅选择产物仓库 `wangyingang/sing-box-rule-artifacts`，仓库权限设为 **Contents: Read and write**，有效期只覆盖测试所需时间。创建步骤见 [GitHub Fine-grained PAT 文档](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens#creating-a-fine-grained-personal-access-token)。该 token 授权范围是仓库，不是 acceptance 分支；分支隔离由工作流和应用服务的目标校验约束。不要复制本机 `gh` 登录 token，也不要替换或修改生产 `RULE_ARTIFACT_TOKEN`。
 
