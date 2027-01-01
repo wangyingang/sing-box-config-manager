@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
 import { executionPlan, verifyExecution } from '../src/rule-execution-policy.js';
 import { workflowRedactor } from '../src/rule-workflow.js';
@@ -72,10 +74,36 @@ test('invalid events, refs and dispatch inputs cannot reach a credential step', 
     { RULE_NEEDS_NATIVE: 'false' }, { RULE_DRY_RUN: 'true' }]) assert.throws(() => verifyExecution({ ...env, ...patch }));
 });
 
+const workflows = fileURLToPath(new URL('../../../.github/workflows/', import.meta.url));
+const maintenance = 'rule-maintenance.yml';
+const workflow = (file: string) => parse(readFileSync(join(workflows, file), 'utf8'));
+
+test('only the production job requests the protected environment', () => {
+  const { jobs } = workflow(maintenance);
+  assert.deepEqual(jobs.production.environment, { name: 'rules-production', deployment: false });
+  assert.equal(jobs.production.if,
+    "needs.plan.outputs.mode == 'production' && github.ref == 'refs/heads/main' && needs.plan.outputs.target == 'main'");
+  for (const name of ['plan', 'read_only', 'acceptance']) assert.equal(jobs[name].environment, undefined, name);
+});
+
+test('other workflows cannot directly select production credentials or an unchecked environment', () => {
+  const files = readdirSync(workflows).filter(file => /\.ya?ml$/i.test(file));
+  assert.ok(files.includes('ci.yml'));
+  assert.ok(!files.includes('rule-environment-probe.yml'));
+  for (const file of files.filter(file => file !== maintenance)) {
+    const spec = workflow(file);
+    assert.doesNotMatch(JSON.stringify(spec), /RULE_ARTIFACT_TOKEN/i, file);
+    if (file === 'ci.yml') assert.doesNotMatch(JSON.stringify(spec), /RULE_ACCEPTANCE_TOKEN/i, file);
+    for (const [job, { environment }] of Object.entries<{ environment?: string | { name: string } }>(spec.jobs)) {
+      if (environment === undefined) continue;
+      const name = typeof environment === 'string' ? environment : environment.name;
+      assert.doesNotMatch(name.trim(), /^rules-production$|\$\{\{/i, file + ': ' + job);
+    }
+  }
+});
+
 test('workflow binds only the chosen writer directly on the business step, before shell startup', () => {
-  const workflow = (name: string) => readFileSync(new URL('../../../.github/workflows/' + name + '.yml', import.meta.url), 'utf8');
-  assert.doesNotMatch(workflow('ci'), /RULE_(?:ARTIFACT|ACCEPTANCE)_TOKEN/);
-  const spec = parse(workflow('rule-maintenance'));
+  const spec = workflow(maintenance);
   const { jobs, ...rest } = spec;
   assert.deepEqual(spec.permissions, { contents: 'read' });
   assert.deepEqual(Object.keys(jobs), ['plan', 'read_only', 'production', 'acceptance']);
@@ -89,7 +117,9 @@ test('workflow binds only the chosen writer directly on the business step, befor
     assert.match(steps[index - 1].run, /rule-execution-policy\.ts$/);
     assert.doesNotMatch(JSON.stringify([job, ...steps.filter((_: unknown, i: number) => i !== index)]), /secrets/i);
     const expected = name === 'production' ? '${{ secrets.RULE_ARTIFACT_TOKEN }}' : '${{ secrets.RULE_ACCEPTANCE_TOKEN }}';
-    assert.deepEqual(steps[index].env, {
+    const { env, ...operation } = steps[index];
+    assert.doesNotMatch(JSON.stringify(operation), /secrets/i);
+    assert.deepEqual(env, {
       GITHUB_TOKEN: '${{ github.token }}', RULE_RESULT_PATH: '${{ runner.temp }}/rule-result.json',
       ...(name === 'read_only' ? {} : { GH_TOKEN: expected }),
     });

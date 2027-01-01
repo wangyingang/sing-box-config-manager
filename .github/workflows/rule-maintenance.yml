@@ -142,6 +142,9 @@ jobs:
   production:
     needs: plan
     if: needs.plan.outputs.mode == 'production' && github.ref == 'refs/heads/main' && needs.plan.outputs.target == 'main'
+    environment:
+      name: rules-production
+      deployment: false
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env: *execution
